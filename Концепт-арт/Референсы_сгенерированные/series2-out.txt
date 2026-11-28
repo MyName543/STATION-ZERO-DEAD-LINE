@@ -1,0 +1,55 @@
+Generating ART-003_бронепоезд_состав_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-003_бронепоезд_состав_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-003_локомотив_вид_спереди_DRAFT, attempt 1/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-003_локомотив_вид_спереди_DRAFT, attempt 2/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-003_локомотив_вид_спереди_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-002_депо_двор_сумерки_DRAFT, attempt 1/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-002_депо_двор_сумерки_DRAFT, attempt 2/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-002_депо_двор_сумерки_DRAFT, attempt 3/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-002_депо_двор_сумерки_DRAFT, attempt 4/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+WARNING: Skipped after 4 attempts: ART-002_депо_двор_сумерки_DRAFT
+Generating ART-002_главный_зал_бункера_DRAFT, attempt 1/4
+WARNING: Удаленный сервер возвратил ошибку: (402) Требуется оплата.
+Waiting 50 seconds
+Generating ART-002_главный_зал_бункера_DRAFT, attempt 2/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-002_главный_зал_бункера_DRAFT, attempt 3/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-002_главный_зал_бункера_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-005_мутант_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-005_мутант_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-006_разлом_граница_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-006_разлом_граница_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-006_разлом_внутри_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-006_разлом_внутри_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-007_UI_HUD_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-007_UI_HUD_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-008_логотип_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-008_логотип_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-010_генераторный_модуль_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-010_генераторный_модуль_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-010_фермерский_модуль_DRAFT, attempt 1/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-010_фермерский_модуль_DRAFT, attempt 2/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-010_фермерский_модуль_DRAFT, attempt 3/4
+WARNING: Удаленный сервер возвратил ошибку: (503) Сервер не доступен.
+Waiting 50 seconds
+Generating ART-010_фермерский_модуль_DRAFT, attempt 4/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-010_фермерский_модуль_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-011_патруль_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-011_патруль_DRAFT.jpg. Waiting 50 seconds.
+Generating ART-011_торговец_DRAFT, attempt 1/4
+Saved DRAFT: C:\Users\ALEXANDER\Downloads\STATION ZERO DEAD LINE\Концепт-арт\Референсы_сгенерированные\ART-011_торговец_DRAFT.jpg. Waiting 50 seconds.
+Queue finished. Images are DRAFT until visually checked.

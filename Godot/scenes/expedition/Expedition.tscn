@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bexpeditionstationzero"]
+
+[ext_resource type="Script" path="res://scenes/expedition/Expedition.gd" id="1_exp"]
+
+[node name="Expedition" type="Node3D"]
+script = ExtResource("1_exp")

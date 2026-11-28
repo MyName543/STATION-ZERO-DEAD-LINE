@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bunkerstationzero"]
+
+[ext_resource type="Script" path="res://scenes/bunker/BunkerWorld.gd" id="1_bunker"]
+
+[node name="Bunker" type="Node3D"]
+script = ExtResource("1_bunker")

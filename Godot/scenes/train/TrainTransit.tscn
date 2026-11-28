@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://transitstationzero"]
+
+[ext_resource type="Script" path="res://scenes/train/TrainTransit.gd" id="1_transit"]
+
+[node name="TrainTransit" type="Node3D"]
+script = ExtResource("1_transit")

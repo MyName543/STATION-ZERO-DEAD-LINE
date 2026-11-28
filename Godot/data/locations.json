@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "note": "Каталог локаций. Маршруты, лут-таблицы и типы площадок подключены в DataDB.LOCATIONS.",
+  "locations": [
+    {
+      "id": "gas_station",
+      "name": "Заправка",
+      "risk": 2,
+      "loot": ["fuel", "tools"],
+      "rare": ["working_car"],
+      "note": "Рабочая машина выпадает редко."
+    },
+    {
+      "id": "shop",
+      "name": "Магазин",
+      "risk": 1,
+      "loot": ["food"],
+      "rare": ["pistol"],
+      "note": "Иногда попадается пистолет."
+    },
+    {
+      "id": "mall",
+      "name": "Торговый центр",
+      "risk": 3,
+      "loot": ["clothes", "backpacks", "consumables"],
+      "rare": [],
+      "note": "Большая площадка, высокий риск."
+    },
+    {
+      "id": "police_station",
+      "name": "Полицейский участок",
+      "risk": 3,
+      "loot": ["weapons", "armor", "ammo"],
+      "rare": [],
+      "note": "Охраняемый объект."
+    },
+    {
+      "id": "post_office",
+      "name": "Почта",
+      "risk": 2,
+      "loot": [],
+      "rare": [],
+      "note": "Назначение уточняется позже."
+    },
+    {
+      "id": "houses",
+      "name": "Дома",
+      "risk": 1,
+      "loot": ["food", "seeds"],
+      "rare": [],
+      "note": "Жилой сектор."
+    },
+    {
+      "id": "warehouse",
+      "name": "Склад",
+      "risk": 2,
+      "loot": ["components"],
+      "rare": [],
+      "note": "Компоненты для улучшения модулей."
+    },
+    {
+      "id": "factory",
+      "name": "Завод",
+      "risk": 3,
+      "loot": ["components"],
+      "rare": [],
+      "note": "Компоненты для улучшения, как на складе."
+    },
+    {
+      "id": "car_dealership",
+      "name": "Автосалон",
+      "risk": 3,
+      "loot": ["tools"],
+      "rare": ["dying_car"],
+      "note": "Еле живую машину можно украсть."
+    },
+    {
+      "id": "moto_dealership",
+      "name": "Мотосалон",
+      "risk": 3,
+      "loot": ["tools"],
+      "rare": ["dying_motorcycle"],
+      "note": "Еле живой мотоцикл можно украсть."
+    }
+  ]
+}

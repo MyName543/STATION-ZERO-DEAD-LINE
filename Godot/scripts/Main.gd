@@ -1,0 +1,1273 @@
+extends Node
+## Точка входа и навигация между экранами. Единственное место, которое знает,
+## как собраны сцены вместе.
+
+const MENU := preload("res://scenes/ui/MainMenu.tscn")
+const BUNKER := preload("res://scenes/bunker/Bunker.tscn")
+const TRANSIT := preload("res://scenes/train/TrainTransit.tscn")
+const EXPEDITION := preload("res://scenes/expedition/Expedition.tscn")
+
+var current: Node = null
+var fade: ColorRect
+var fade_layer: CanvasLayer
+var _route := {}
+var _pending_task := ""
+var _location_id := ""
+var _critic_rows: Array[Dictionary] = []
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	_build_fade()
+	GameState.is_running = false
+	_build_fps_overlay()
+	var args := OS.get_cmdline_user_args()
+	if args.has("--test"):
+		_run_smoke_test()
+		return
+	if args.has("--expedition-test"):
+		_run_expedition_test()
+		return
+	if args.has("--loop-test"):
+		_run_loop_test()
+		return
+	if args.has("--rig-test"):
+		_run_rig_test()
+		return
+	if args.has("--npc-test"):
+		_run_npc_test()
+		return
+	if args.has("--bunker-test"):
+		_run_bunker_test()
+		return
+	if args.has("--settings-test"):
+		_run_settings_test()
+		return
+	if args.has("--critic-test"):
+		_run_critic_test()
+		return
+	if args.has("--shots"):
+		_run_shots()
+		return
+	if args.has("--bunker") or args.has("--transit") or args.has("--expedition"):
+		GameState.start_new_game()
+		if args.has("--expedition"):
+			_location_id = "sorting_hill" if (not args.has("--rift")) else "rift_edge"
+			_route = DataDB.LOCATIONS[_location_id]
+			var ex := _switch(EXPEDITION)
+			ex.setup(_location_id, _route, "")
+			if args.has("--raid"):
+				ex._spawn_timer = 9999.0
+				ex._spawn_raiders()
+				# Для отладочного кадра ставим рейдеров в поле зрения
+				var i := 0
+				for r in ex._raiders:
+					if is_instance_valid(r):
+						r.global_position = ex.player.global_position + Vector3(-4.0 + i * 7.0, 0.4, 17.0 + i * 4.0)
+						r.set_physics_process(false)
+					i += 1
+		else:
+			goto_bunker()
+			if args.has("--transit"):
+				await get_tree().create_timer(0.4).timeout
+				_on_travel("sorting_hill", "")
+		return
+	goto_menu()
+
+
+func _run_smoke_test() -> void:
+	var fails: Array[String] = []
+	GameState.start_new_game()
+	if GameState.people.size() != 5:
+		fails.append("people != 5")
+	if GameState.modules.size() != 8:
+		fails.append("modules != 8")
+	var food0: float = float(GameState.resources["food"])
+	GameState.advance_hours(24)
+	if GameState.day != 2:
+		fails.append("day != 2 after 24h (day=%d, hour=%d)" % [GameState.day, GameState.hour])
+	if GameState.resources["food"] == food0:
+		fails.append("food unchanged after 24h")
+	GameState.player_state = {"health": 61.0, "ammo": 7, "reserve": 133}
+	if not SaveSystem.save_game(true):
+		fails.append("save failed")
+	var before: float = float(GameState.resources["materials"])
+	GameState.resources["materials"] = 0.0
+	GameState.player_state = {"health": 100.0, "ammo": 24, "reserve": 72}
+	if not SaveSystem.load_game():
+		fails.append("load failed")
+	if not is_equal_approx(float(GameState.resources["materials"]), before):
+		fails.append("load restored wrong materials: %.3f != %.3f" % [float(GameState.resources["materials"]), before])
+	if not is_equal_approx(GameState.player_health(), 61.0):
+		fails.append("player health not restored: %.1f" % GameState.player_health())
+	if int(GameState.player_state.get("ammo", -1)) != 7 or int(GameState.player_state.get("reserve", -1)) != 133:
+		fails.append("player ammo not restored: %s" % str(GameState.player_state))
+	GameState.player_state["reserve"] = 220
+	var add1 := GameState.add_player_ammo(24)
+	var add2 := GameState.add_player_ammo(24)
+	if add1 != 20 or add2 != 0:
+		fails.append("ammo cap broken: +%d then +%d" % [add1, add2])
+	GameState.player_state["health"] = 50.0
+	if not is_equal_approx(GameState.heal_player(45.0), 45.0) or not is_equal_approx(GameState.player_health(), 95.0):
+		fails.append("player heal broken: %.1f" % GameState.player_health())
+	if not GameState.upgrade_module("generator"):
+		fails.append("upgrade failed")
+	if int(GameState.modules["generator"]["level"]) != int(DataDB.START_MODULES["generator"]) + 1:
+		fails.append("generator level not incremented")
+	var mats_before: float = float(GameState.resources.get("materials", 0))
+	GameState.apply_raid_result(true, {"materials": 10}, "", "extracted")
+	if float(GameState.resources.get("materials", 0)) != mats_before + 10.0:
+		fails.append("raid loot not applied")
+	if str(GameState.flags.get("raid_report", "")) == "":
+		fails.append("raid report missing")
+
+	# Контент подключён: все локации из JSON живут в DataDB, у каждой есть
+	# маршрут, число контейнеров, тип площадки и лут-таблица.
+	var content_errors := ContentPlan.validate()
+	for e in content_errors:
+		fails.append("content plan: " + e)
+	if ContentPlan.locations().size() != 10:
+		fails.append("content locations != 10 (%d)" % ContentPlan.locations().size())
+	if ContentPlan.melee_weapons().size() != 7:
+		fails.append("content melee != 7 (%d)" % ContentPlan.melee_weapons().size())
+	if ContentPlan.firearms()["weapons"].size() != 16:
+		fails.append("content firearms != 16 (%d)" % ContentPlan.firearms()["weapons"].size())
+	for loc in ContentPlan.locations():
+		var lid := str(loc.get("id", ""))
+		if not DataDB.LOCATIONS.has(lid):
+			fails.append("location not playable: " + lid)
+			continue
+		var route: Dictionary = DataDB.LOCATIONS[lid]
+		for key in ["name", "subtitle", "risk", "containers", "landmark", "loot_table"]:
+			if not route.has(key):
+				fails.append("location %s missing %s" % [lid, key])
+		for res in route.get("loot_table", {}):
+			if not DataDB.RESOURCES.has(res):
+				fails.append("location %s has unknown loot: %s" % [lid, res])
+	if DataDB.MELEE_WEAPONS.size() != 7:
+		fails.append("DataDB melee != 7 (%d)" % DataDB.MELEE_WEAPONS.size())
+	if DataDB.FIREARMS.size() != 16:
+		fails.append("DataDB firearms != 16 (%d)" % DataDB.FIREARMS.size())
+	for cat in DataDB.FIREARM_CATEGORIES:
+		if DataDB.firearms_in_category(str(cat.get("id", ""))).is_empty():
+			fails.append("empty firearm category: " + str(cat.get("id", "")))
+
+	# Брендинг: свой загрузочный экран и иконка вместо Godot
+	if not bool(ProjectSettings.get_setting("application/boot_splash/show_image", false)):
+		fails.append("boot splash disabled")
+	var splash_path := str(ProjectSettings.get_setting("application/boot_splash/image", ""))
+	if splash_path == "" or not FileAccess.file_exists(splash_path):
+		fails.append("boot splash image missing: " + splash_path)
+	var icon_path := str(ProjectSettings.get_setting("application/config/icon", ""))
+	if icon_path == "" or not FileAccess.file_exists(icon_path):
+		fails.append("app icon missing: " + icon_path)
+
+	print("SMOKE TEST: ", "PASS" if fails.is_empty() else "FAIL")
+	for f in fails:
+		print("  - ", f)
+	SaveSystem.delete_save()
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fails.is_empty() else 1)
+
+
+func _run_settings_test() -> void:
+	var fails: Array[String] = []
+	var backup := "user://settings_test_backup.cfg"
+	var had_file := FileAccess.file_exists(Settings.PATH)
+	if had_file:
+		DirAccess.copy_absolute(
+			ProjectSettings.globalize_path(Settings.PATH),
+			ProjectSettings.globalize_path(backup))
+
+	# Шины звука созданы до AudioDirector
+	for bus in ["Music", "SFX", "Voice", "UI"]:
+		if AudioServer.get_bus_index(bus) < 0:
+			fails.append("bus missing: " + bus)
+
+	# Все действия ввода зарегистрированы
+	for action in Settings.DEFAULT_BINDINGS:
+		if not InputMap.has_action(action):
+			fails.append("action missing: " + action)
+	if InputMap.action_get_events("move_forward").is_empty():
+		fails.append("move_forward has no events")
+	if InputMap.action_get_events("fire").is_empty():
+		fails.append("fire has no events")
+
+	# Значение сохраняется и перечитывается с диска
+	Settings.set_value("graphics", "fps_limit", 120)
+	Settings.set_value("audio", "master", 0.55)
+	Settings.set_value("accessibility", "colorblind", 2)
+	Settings.save()
+	Settings.set_value("graphics", "fps_limit", 30, false)
+	Settings.set_value("audio", "master", 1.0, false)
+	Settings.set_value("accessibility", "colorblind", 0, false)
+	Settings._load()
+	if Settings.get_int("graphics", "fps_limit") != 120:
+		fails.append("fps_limit not persisted: %d" % Settings.get_int("graphics", "fps_limit"))
+	if absf(Settings.get_float("audio", "master") - 0.55) > 0.001:
+		fails.append("master volume not persisted: %.3f" % Settings.get_float("audio", "master"))
+	if Settings.get_int("accessibility", "colorblind") != 2:
+		fails.append("colorblind not persisted: %d" % Settings.get_int("accessibility", "colorblind"))
+
+	# Громкость реально доходит до шины
+	Settings.apply_all()
+	var master_idx := AudioServer.get_bus_index("Master")
+	if absf(AudioServer.get_bus_volume_db(master_idx) - linear_to_db(0.55)) > 0.05:
+		fails.append("master bus volume not applied")
+
+	# Переназначение клавиши и снятие конфликта
+	var jump := InputEventKey.new()
+	jump.physical_keycode = KEY_Q
+	Settings.set_binding("jump", jump)
+	if Settings.binding_text("jump") != "Q":
+		fails.append("binding text wrong: " + Settings.binding_text("jump"))
+	var wasd := InputEventKey.new()
+	wasd.physical_keycode = KEY_W
+	var conflicts := Settings.set_binding("jump", wasd)
+	if not conflicts.has("move_forward"):
+		fails.append("conflict with move_forward not reported: %s" % str(conflicts))
+	if Settings.binding_text("move_forward") == "W":
+		fails.append("conflict key was not removed from move_forward")
+	if Settings.binding_text("jump") != "W":
+		fails.append("jump not rebound to W")
+	if not InputMap.action_get_events("jump").is_empty():
+		# Проверяем, что в InputMap реально W, а не старая клавиша
+		var ok := false
+		for e in InputMap.action_get_events("jump"):
+			if e is InputEventKey and (e as InputEventKey).physical_keycode == KEY_W:
+				ok = true
+		if not ok:
+			fails.append("InputMap jump not updated")
+
+	# Сброс к умолчаниям
+	Settings.reset_defaults()
+	if Settings.binding_text("jump") != "Space":
+		fails.append("reset bindings wrong: " + Settings.binding_text("jump"))
+	if Settings.get_int("graphics", "fps_limit") != 0:
+		fails.append("reset graphics wrong")
+	if not Settings.autosave_enabled() or not Settings.hints_enabled():
+		fails.append("reset gameplay wrong")
+
+	# Меню настроек реально собирается: 5 вкладок и все контролы
+	var menu := SettingsMenu.new()
+	add_child(menu)
+	await get_tree().process_frame
+	if menu._tabs == null:
+		fails.append("settings menu tabs missing")
+	elif menu._tabs.get_tab_count() != 5:
+		fails.append("settings menu tabs=%d" % menu._tabs.get_tab_count())
+	else:
+		var titles: Array[String] = []
+		for i in menu._tabs.get_tab_count():
+			titles.append(menu._tabs.get_tab_title(i))
+		for t in ["ГРАФИКА", "ЗВУК", "УПРАВЛЕНИЕ", "ГЕЙМПЛЕЙ", "ДОСТУПНОСТЬ"]:
+			if not titles.has(t):
+				fails.append("settings tab missing: " + t)
+	menu.queue_free()
+	await get_tree().process_frame
+
+	# Восстановление пользовательского файла
+	if had_file:
+		DirAccess.copy_absolute(
+			ProjectSettings.globalize_path(backup),
+			ProjectSettings.globalize_path(Settings.PATH))
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(backup))
+		Settings._load()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(Settings.PATH))
+		Settings.reset_defaults()
+	Settings.apply_all()
+
+	print("SETTINGS TEST: ", "PASS" if fails.is_empty() else "FAIL")
+	for f in fails:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fails.is_empty() else 1)
+
+
+func _run_expedition_test() -> void:
+	GameState.start_new_game()
+	_location_id = "sorting_hill"
+	_route = DataDB.LOCATIONS[_location_id]
+	var ex := _switch(EXPEDITION)
+	ex.setup(_location_id, _route, "")
+	await get_tree().process_frame
+
+	var fails: Array[String] = []
+	var containers := 0
+	for it in get_tree().get_nodes_in_group("interactable"):
+		if str(it.get("kind")) == "loot":
+			containers += 1
+			it.interact(null)
+	print("EXPEDITION TEST: containers=%d bag=%.0f kinds=%d" % [containers, ex._loot_weight, ex._loot.size()])
+	if containers != 12:
+		fails.append("containers != 12 (%d)" % containers)
+	if ex._loot_weight <= 0.0 or ex._loot_weight > 42.0:
+		fails.append("bag weight out of range: %.0f" % ex._loot_weight)
+	if ex._loot.size() < 3:
+		fails.append("loot kinds < 3 (%d)" % ex._loot.size())
+
+	# Проверяем выстрел по рейдеру в упор
+	var RaiderScript = load("res://scripts/expedition/Raider.gd")
+	var r = RaiderScript.new()
+	r.position = ex.player.global_position + Vector3(0, 0, -3)
+	ex.add_child(r)
+	await get_tree().physics_frame
+	r.take_damage(34.0)
+	r.take_damage(34.0)
+	r.take_damage(34.0)
+	var killed: bool = bool(r.get("_dead"))
+	print("EXPEDITION TEST: raider_dead=%s" % str(killed))
+	if not killed:
+		fails.append("raider survived three hits")
+
+	# Стрелок: проверяем архетип и то, что его цикл стрельбы не ломает сцену.
+	var gunner = RaiderScript.new()
+	gunner.configure("gunner")
+	gunner.position = ex.player.global_position + Vector3(0, 0.4, -14)
+	ex.add_child(gunner)
+	gunner.hunt(ex.player)
+	await get_tree().create_timer(0.7).timeout
+	print("EXPEDITION TEST: gunner ranged=%s health=%.0f" % [
+		str(gunner.get("_ranged")), float(gunner.health)])
+	if not bool(gunner.get("_ranged")):
+		fails.append("gunner is not ranged")
+	if float(gunner.health) <= 0.0:
+		fails.append("gunner health <= 0")
+
+	# Аномалии: две зоны, артефакт изымается и уходит в лут.
+	ex._build_anomalies()
+	await get_tree().process_frame
+	var anomalies := get_tree().get_nodes_in_group("anomaly")
+	var harvested := false
+	if not anomalies.is_empty():
+		var a = anomalies[0]
+		a.harvest()
+		harvested = not bool(a.active)
+	print("EXPEDITION TEST: anomalies=%d harvested=%s" % [anomalies.size(), str(harvested)])
+	if anomalies.size() < 2:
+		fails.append("anomalies < 2 (%d)" % anomalies.size())
+	if not harvested:
+		fails.append("anomaly not harvested")
+
+	ex.player.global_position = ex._extract_pos + Vector3(0, 0.1, 0)
+	ex._try_extract()
+	await get_tree().create_timer(2.6).timeout
+	print("EXPEDITION TEST: ended=%s loot=%s" % [str(ex._ended), str(ex._loot)])
+	if not ex._ended:
+		fails.append("expedition did not end")
+	if ex._loot.is_empty():
+		fails.append("extraction loot is empty")
+
+	# Все маршруты DataDB должны собираться и давать лут, а не падать
+	# на незнакомом типе площадки.
+	for id in DataDB.LOCATIONS:
+		var probe := EXPEDITION.instantiate()
+		add_child(probe)
+		probe.setup(str(id), DataDB.LOCATIONS[id], "")
+		await get_tree().process_frame
+		var probe_containers := 0
+		for it in get_tree().get_nodes_in_group("interactable"):
+			if str(it.get("kind")) == "loot" and probe.is_ancestor_of(it):
+				probe_containers += 1
+		var roll: Dictionary = probe._roll_loot()
+		if probe_containers != int(DataDB.LOCATIONS[id].get("containers", 0)):
+			fails.append("containers mismatch %s: %d" % [str(id), probe_containers])
+		if roll.is_empty():
+			fails.append("empty loot roll: " + str(id))
+		probe.queue_free()
+		await get_tree().process_frame
+
+	print("EXPEDITION TEST: ", "PASS" if fails.is_empty() else "FAIL")
+	for f in fails:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().create_timer(0.1).timeout
+	get_tree().quit(0 if fails.is_empty() else 1)
+
+
+func _run_rig_test() -> void:
+	GameState.start_new_game()
+	goto_bunker()
+	await get_tree().create_timer(0.25).timeout
+	var fail: Array[String] = []
+	var p: PlayerCharacter = (current as Node).get("player")
+	if p == null:
+		print("RIG TEST: FAIL (no player)")
+		get_tree().quit(1)
+		return
+
+	p.set_combat(true)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# 1. Тело не вращается — крутится только силуэт.
+	if absf(p.rotation.y) > 0.001:
+		fail.append("body rotates: %.3f" % p.rotation.y)
+
+	# 2. Камера не зависит от поворота силуэта.
+	var cam_before := p.cam.global_transform.basis
+	p.visual.rotation.y += 1.1
+	await get_tree().physics_frame
+	var cam_after := p.cam.global_transform.basis
+	if not cam_before.is_equal_approx(cam_after):
+		fail.append("camera inherited visual rotation")
+	p.visual.rotation.y -= 1.1
+
+	# 3. Мышь крутит pivot, а не тело.
+	var yaw_before := p.pivot.rotation.y
+	var ev := InputEventMouseMotion.new()
+	ev.relative = Vector2(120, -40)
+	p._unhandled_input(ev)
+	if absf(p.pivot.rotation.y - yaw_before) < 0.05:
+		fail.append("mouse does not rotate pivot (dy=%.4f)" % (p.pivot.rotation.y - yaw_before))
+	if absf(p.rotation.y) > 0.001:
+		fail.append("mouse rotated body: %.3f" % p.rotation.y)
+
+	# 4. Вертикаль применяется и после затухания отдачи.
+	p._recoil = 0.0
+	p._pitch = -0.4
+	await get_tree().physics_frame
+	if absf(p.arm.rotation.x - p._pitch) > 0.02:
+		fail.append("pitch not applied: arm=%.3f pitch=%.3f" % [p.arm.rotation.x, p._pitch])
+
+	# 4б. Вертикаль: мышь вверх/вниз крутит камеру, углы зажаты, крена нет.
+	var up := InputEventMouseMotion.new()
+	up.relative = Vector2(0, -4000)
+	p._unhandled_input(up)
+	await get_tree().physics_frame
+	if absf(p._pitch - p.PITCH_MAX) > 0.001:
+		fail.append("pitch up not clamped: %.3f" % p._pitch)
+	if absf(p.arm.rotation.x - p.PITCH_MAX) > 0.02:
+		fail.append("pitch up not applied: arm=%.3f" % p.arm.rotation.x)
+	# В крайнем верхнем положении камера уходит вниз к полу: пружина обязана
+	# укоротиться, иначе игрок смотрит из-под земли.
+	if p.cam.global_position.y < 0.05:
+		fail.append("camera under floor looking up: y=%.2f" % p.cam.global_position.y)
+	print("RIG TEST: pitch up cam y=%.2f arm=%.2f" % [p.cam.global_position.y, p.arm.rotation.x])
+	var down := InputEventMouseMotion.new()
+	down.relative = Vector2(0, 4000)
+	p._unhandled_input(down)
+	await get_tree().physics_frame
+	if absf(p._pitch - p.PITCH_MIN) > 0.001:
+		fail.append("pitch down not clamped: %.3f" % p._pitch)
+	if absf(p.arm.rotation.x - p.PITCH_MIN) > 0.02:
+		fail.append("pitch down not applied: arm=%.3f" % p.arm.rotation.x)
+	var cb := p.cam.global_transform.basis
+	if absf(cb.x.y) > 0.02:
+		fail.append("camera has roll: right.y=%.3f" % cb.x.y)
+	if cb.y.y < 0.3:
+		fail.append("camera flipped: up.y=%.3f" % cb.y.y)
+	print("RIG TEST: pitch up=%.2f down=%.2f cam y=%.2f roll=%.3f" % [
+		p.PITCH_MAX, p.PITCH_MIN, p.cam.global_position.y, cb.x.y])
+	# Камера в крайнем нижнем положении не должна уходить под пол.
+	if p.cam.global_position.y < 0.05:
+		fail.append("camera under floor: y=%.2f" % p.cam.global_position.y)
+
+	# 5. Кисти на оружии: IK доводит предплечья до точек хвата.
+	if p._fore_r and p._hand_r:
+		var hand := p._hand_r.global_position
+		var fore_end := p._fore_r.global_transform * Vector3(0, -0.42, 0)
+		var miss := hand.distance_to(fore_end)
+		print("RIG TEST: right hand gap=%.3f m" % miss)
+		if miss > 0.10:
+			fail.append("right hand off weapon by %.3f m" % miss)
+	if p._fore_l and p._gun:
+		var support := p._gun.global_transform * Vector3(0, -0.005, -0.22)
+		var fore_l_end := p._fore_l.global_transform * Vector3(0, -0.42, 0)
+		var miss2 := support.distance_to(fore_l_end)
+		print("RIG TEST: left hand gap=%.3f m" % miss2)
+		if miss2 > 0.13:
+			fail.append("left hand off foregrip by %.3f m" % miss2)
+
+	# 6. Оружие внутри модели и видимо в бою.
+	if p._gun and not p._gun.is_visible_in_tree():
+		fail.append("weapon not visible in combat")
+
+	# 6б. Локти выведены наружу: руки не проходят сквозь корпус.
+	# Считаем в пространстве модели, иначе поворот силуэта мешает замерам.
+	var inv := p.model.global_transform.affine_inverse()
+	var el_r: Vector3 = inv * p._fore_r.global_position
+	var el_l: Vector3 = inv * p._fore_l.global_position
+	print("RIG TEST: elbowR model x=%.2f y=%.2f z=%.2f | elbowL x=%.2f y=%.2f z=%.2f" % [
+		el_r.x, el_r.y, el_r.z, el_l.x, el_l.y, el_l.z])
+	# Правый локоть опущен вниз, а не торчит в сторону.
+	if el_r.y > 1.30:
+		fail.append("right elbow too high: y=%.2f" % el_r.y)
+	# Левый локоть либо снаружи корпуса, либо перед грудью — не внутри.
+	if el_l.x > -0.14 and el_l.z > -0.20:
+		fail.append("left elbow inside chest: x=%.2f z=%.2f" % [el_l.x, el_l.z])
+
+	# 6в. Удар прикладом: кисть не отрывается от оружия в замахе.
+	p.melee()
+	var melee_gap := 0.0
+	for i in 26:
+		await get_tree().physics_frame
+		if p._melee_left > 0.0 and p._fore_r and p._hand_r:
+			var fend := p._fore_r.global_transform * Vector3(0, -0.42, 0)
+			melee_gap = maxf(melee_gap, p._hand_r.global_position.distance_to(fend))
+	print("RIG TEST: melee max hand gap=%.3f m" % melee_gap)
+	if melee_gap > 0.14:
+		fail.append("hand detached during melee: %.3f m" % melee_gap)
+
+	# 6г. Присед уменьшает капсулу, подъём возвращает полный рост.
+	p._crouch = true
+	for i in 20:
+		await get_tree().physics_frame
+	if p._cap.height > 1.50:
+		fail.append("crouch capsule not lowered: %.2f" % p._cap.height)
+	p._crouch = false
+	for i in 24:
+		await get_tree().physics_frame
+	if p._cap.height < 1.68:
+		fail.append("stand capsule not restored: %.2f" % p._cap.height)
+	print("RIG TEST: capsule crouch=1.42 stand=%.2f" % p._cap.height)
+
+	# 7. Пол держит: игрок не проваливается сквозь него.
+	p.global_position = Vector3(0.0, 1.2, 6.0)
+	p.velocity = Vector3.ZERO
+	for i in 30:
+		await get_tree().physics_frame
+	if p.global_position.y < -0.2:
+		fail.append("player fell through floor: y=%.2f" % p.global_position.y)
+	print("RIG TEST: floor y=%.2f" % p.global_position.y)
+
+	# 8. Стена не пропускает: упираемся в заднюю стену депо.
+	p.global_position = Vector3(0.0, 0.3, -14.0)
+	p.velocity = Vector3.ZERO
+	for i in 45:
+		p.velocity.z = -6.0
+		await get_tree().physics_frame
+	if p.global_position.z < -16.5:
+		fail.append("player passed through wall: z=%.2f" % p.global_position.z)
+	print("RIG TEST: wall stop z=%.2f" % p.global_position.z)
+
+	# 9. Ящик на складе — препятствие, а не декорация.
+	p.global_position = Vector3(4.5, 0.3, 13.6)
+	p.velocity = Vector3.ZERO
+	for i in 45:
+		p.velocity.z = -6.0
+		await get_tree().physics_frame
+	if p.global_position.z < 11.0:
+		fail.append("player walked through crates: z=%.2f" % p.global_position.z)
+	print("RIG TEST: crate stop z=%.2f" % p.global_position.z)
+
+	print("RIG TEST: ", "PASS" if fail.is_empty() else "FAIL")
+	for f in fail:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fail.is_empty() else 1)
+
+
+func _run_npc_test() -> void:
+	var fail: Array[String] = []
+	var holder := Node3D.new()
+	add_child(holder)
+
+	var roles := [
+		"survivor", "guard", "medic", "mechanic", "farmer", "engineer",
+		"trader", "child", "crew", "raider_thug", "raider_gunner", "raider_brute",
+	]
+	var armed := {
+		"guard": true, "mechanic": true, "engineer": true,
+		"raider_thug": true, "raider_gunner": true, "raider_brute": true,
+	}
+	var joints := [
+		"SM_Survivor_Torso", "SM_Survivor_Head",
+		"SM_Survivor_ArmL", "SM_Survivor_ArmR",
+		"SM_Survivor_ForearmL", "SM_Survivor_ForearmR",
+		"SM_Survivor_LegL", "SM_Survivor_LegR",
+		"SM_Survivor_ShinL", "SM_Survivor_ShinR",
+	]
+	var signatures := {}
+	var bodies: Array[NpcBody] = []
+
+	for i in roles.size():
+		var role: String = roles[i]
+		var b := NpcBody.new()
+		b.role = role
+		b.variant = i % 5
+		b.position = Vector3(i * 2.2, 0, 0)
+		holder.add_child(b)
+		bodies.append(b)
+
+		if b.model == null:
+			fail.append("%s: model missing" % role)
+			continue
+		for j in joints:
+			if b.model.find_child(j, true, false) == null:
+				fail.append("%s: joint %s missing" % [role, j])
+		if b._torso == null or b._head == null:
+			fail.append("%s: rig not resolved" % role)
+		if b.gun == null and bool(armed.get(role, false)):
+			fail.append("%s: weapon missing" % role)
+		if b.gun != null and not bool(armed.get(role, false)):
+			fail.append("%s: unexpected weapon" % role)
+
+		var sig := ""
+		var meshes := 0
+		for mi in b._mesh_instances(b.model):
+			meshes += 1
+			var mat := mi.get_surface_override_material(0)
+			if mat is StandardMaterial3D:
+				sig += (mat as StandardMaterial3D).albedo_color.to_html()
+		signatures[sig] = true
+		if meshes < 10:
+			fail.append("%s: too few meshes (%d)" % [role, meshes])
+
+	if signatures.size() < 8:
+		fail.append("appearance variants collapsed: %d unique" % signatures.size())
+	if bodies.size() < 10:
+		fail.append("not all roles spawned")
+
+	# Анимации: ходьба, прицел, выстрел, перезарядка и удар не должны
+	# разваливать риг. Проверяем конечность координат и наличие оружия в руке.
+	for b in bodies:
+		b.motion_speed = 3.2
+		b.combat = b.gun != null
+		b.aiming = true
+		b.play_shoot()
+		b.play_reload(0.6)
+		b.play_melee(0.5)
+	for i in 8:
+		await get_tree().process_frame
+	for b in bodies:
+		if b.hand_r != null and not b.hand_r.global_position.is_finite():
+			fail.append("%s: hand position is not finite" % b.role)
+		if b.gun != null:
+			var mz := b.muzzle_position()
+			if not mz.is_finite():
+				fail.append("%s: muzzle position is not finite" % b.role)
+			if b.global_position.distance_to(mz) > 3.0:
+				fail.append("%s: muzzle detached (%.2f m)" % [b.role, b.global_position.distance_to(mz)])
+		if b._torso != null and not b._torso.global_position.is_finite():
+			fail.append("%s: torso position is not finite" % b.role)
+
+	# Масштаб ролей: ребёнок заметно меньше, громила — крупнее.
+	var child := bodies[roles.find("child")]
+	var brute := bodies[roles.find("raider_brute")]
+	if child.body_scale > 0.80:
+		fail.append("child scale too big: %.2f" % child.body_scale)
+	if brute.body_scale < 1.10:
+		fail.append("brute scale too small: %.2f" % brute.body_scale)
+
+	print("NPC TEST: roles=%d unique=%d" % [bodies.size(), signatures.size()])
+	print("NPC TEST: child=%.2f brute=%.2f" % [child.body_scale, brute.body_scale])
+	print("NPC TEST: ", "PASS" if fail.is_empty() else "FAIL")
+	for f in fail:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fail.is_empty() else 1)
+
+
+func _count_labels(n: Node) -> int:
+	var c := 1 if n is Label3D else 0
+	for ch in n.get_children():
+		c += _count_labels(ch)
+	return c
+
+
+func _run_bunker_test() -> void:
+	GameState.start_new_game()
+	goto_bunker()
+	await get_tree().create_timer(0.45).timeout
+	var fail: Array[String] = []
+	var bunker := current
+	var npcs: Array[NpcBody] = []
+	for n in get_tree().get_nodes_in_group("npc"):
+		if n is NpcBody and bunker != null and bunker.is_ancestor_of(n):
+			npcs.append(n)
+
+	if npcs.size() < 7:
+		fail.append("bunker npcs: %d < 7" % npcs.size())
+	var roles := {}
+	var acts := {}
+	var sigs := {}
+	for b in npcs:
+		roles[b.role] = true
+		acts[b.activity] = true
+		if b.model == null or b._torso == null or b._head == null:
+			fail.append("%s: rig not built" % b.role)
+			continue
+		var sig := ""
+		for mi in b._mesh_instances(b.model):
+			var mat := mi.get_surface_override_material(0)
+			if mat is StandardMaterial3D:
+				sig += (mat as StandardMaterial3D).albedo_color.to_html()
+		sigs[sig] = true
+		if not b.global_position.is_finite():
+			fail.append("%s: position not finite" % b.role)
+		if b.global_position.y < -0.1:
+			fail.append("%s: below floor y=%.2f" % [b.role, b.global_position.y])
+
+	for r in ["trader", "crew", "guard", "mechanic", "medic", "farmer"]:
+		if not roles.has(r):
+			fail.append("bunker role missing: %s" % r)
+	for a in ["work", "rest", "talk", "sleep"]:
+		if not acts.has(a):
+			fail.append("bunker activity missing: %s" % a)
+	if sigs.size() < 5:
+		fail.append("bunker npcs look identical: %d unique" % sigs.size())
+
+	var labels := _count_labels(bunker)
+	if labels < 7:
+		fail.append("bunker labels: %d < 7" % labels)
+	var talks := 0
+	for it in get_tree().get_nodes_in_group("interactable"):
+		if str(it.get("kind")) == "npc" and bunker != null and bunker.is_ancestor_of(it):
+			talks += 1
+	if talks < 3:
+		fail.append("bunker npc interactables: %d < 3" % talks)
+	if bunker.get("player") == null:
+		fail.append("bunker player missing")
+
+	print("BUNKER TEST: npcs=%d roles=%d unique=%d labels=%d talk=%d" % [
+		npcs.size(), roles.size(), sigs.size(), labels, talks])
+	print("BUNKER TEST: ", "PASS" if fail.is_empty() else "FAIL")
+	for f in fail:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fail.is_empty() else 1)
+
+
+# ---------------------------------------------------------------------------
+# Снимки для визуального критика. Запуск:
+#   godot --path Godot -- --shots
+# Папка задаётся переменной SZ_SHOTS, иначе user://shots.
+# ---------------------------------------------------------------------------
+func _run_shots() -> void:
+	var dir := OS.get_environment("SZ_SHOTS")
+	if dir == "":
+		dir = ProjectSettings.globalize_path("user://shots")
+	DirAccess.make_dir_recursive_absolute(dir)
+	GameState.start_new_game()
+
+	goto_menu()
+	await get_tree().create_timer(0.9).timeout
+	await _shot(dir, "01_menu")
+
+	if current != null and current.has_method("_open_settings"):
+		current.call("_open_settings")
+		await get_tree().create_timer(0.5).timeout
+		await _shot(dir, "02_settings")
+
+	goto_bunker()
+	await get_tree().create_timer(1.1).timeout
+	await _shot(dir, "03_bunker")
+
+	if current != null and current.has_method("_toggle_pause"):
+		current.call("_toggle_pause")
+		await get_tree().create_timer(0.35).timeout
+		await _shot(dir, "04_bunker_pause")
+		current.call("_toggle_pause")
+
+	_on_travel("depot_yard", "")
+	await get_tree().create_timer(2.2).timeout
+	await _shot(dir, "05_transit")
+
+	if current != null and current.has_method("_do_arrive"):
+		current.call("_do_arrive")
+		await get_tree().create_timer(0.35).timeout
+		await _shot(dir, "06_transit_arrived")
+		current.emit_signal("arrived")
+	await get_tree().create_timer(1.1).timeout
+	await _shot(dir, "07_expedition")
+
+	Input.action_press("aim")
+	await get_tree().create_timer(0.7).timeout
+	await _shot(dir, "08_expedition_aim")
+	Input.action_release("aim")
+
+	# Новые площадки из каталога: проверяем, что каждая собирается и видна.
+	for loc in ["gas_station", "mall", "houses"]:
+		_on_travel(loc, "")
+		await get_tree().create_timer(1.0).timeout
+		if current != null and current.has_method("_do_arrive"):
+			current.call("_do_arrive")
+		await get_tree().create_timer(0.35).timeout
+		if current != null:
+			current.emit_signal("arrived")
+		await get_tree().create_timer(1.0).timeout
+		await _shot(dir, "10_" + loc)
+
+	if current != null and current.has_method("_toggle_pause"):
+		current.call("_toggle_pause")
+		await get_tree().create_timer(0.35).timeout
+		await _shot(dir, "09_expedition_pause")
+
+	print("SHOTS: %s" % dir)
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0)
+
+
+func _shot(dir: String, name: String) -> void:
+	await get_tree().process_frame
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var path := dir.path_join(name + ".png")
+	var err := img.save_png(path)
+	if err != OK:
+		printerr("SHOT FAILED: %s (%d)" % [path, err])
+	else:
+		print("SHOT: %s" % path)
+
+
+# ---------------------------------------------------------------------------
+# Критик-агент: автоматический проход по ключевым сценам без правок игры.
+# Пишет человекочитаемый отчёт, а не сырой лог.
+# ---------------------------------------------------------------------------
+func _critic(ok: bool, section: String, name: String, detail := "", priority := "средний") -> void:
+	_critic_rows.append({
+		"section": section, "name": name, "ok": ok,
+		"detail": detail, "priority": priority,
+	})
+
+
+func _critic_hold(key: int, frames: int) -> void:
+	var down := InputEventKey.new()
+	down.physical_keycode = key
+	down.keycode = key
+	down.pressed = true
+	Input.parse_input_event(down)
+	for i in frames:
+		await get_tree().physics_frame
+	var up := InputEventKey.new()
+	up.physical_keycode = key
+	up.keycode = key
+	up.pressed = false
+	Input.parse_input_event(up)
+
+
+func _find_buttons(n: Node) -> Array[Button]:
+	var out: Array[Button] = []
+	if n is Button:
+		out.append(n as Button)
+	for c in n.get_children():
+		out.append_array(_find_buttons(c))
+	return out
+
+
+func _critic_interactable(kind: String) -> Interactable:
+	for n in get_tree().get_nodes_in_group("interactable"):
+		if n is Interactable and str((n as Interactable).kind) == kind:
+			return n as Interactable
+	return null
+
+
+func _run_critic_test() -> void:
+	_critic_rows.clear()
+	var t0 := Time.get_ticks_msec()
+	GameState.start_new_game()
+
+	# --- Меню ---------------------------------------------------------------
+	goto_menu()
+	await get_tree().create_timer(0.35).timeout
+	_critic(current != null and current.scene_file_path.find("MainMenu") >= 0,
+		"Меню", "Главное меню загружается", "", "критический")
+	var new_btn: Button = null
+	if current != null:
+		for b in _find_buttons(current):
+			if b.text.begins_with("НАЧАТЬ"):
+				new_btn = b
+				break
+	_critic(new_btn != null, "Меню", "Кнопка новой смены доступна", "", "критический")
+	if new_btn != null:
+		new_btn.pressed.emit()
+	else:
+		GameState.start_new_game()
+		goto_bunker()
+	await get_tree().create_timer(0.55).timeout
+	_critic(current != null and current.scene_file_path.find("Bunker") >= 0,
+		"Меню", "Старт новой смены ведёт в бункер", "", "критический")
+
+	# --- Бункер -------------------------------------------------------------
+	var bunker := current
+	var player: PlayerCharacter = null
+	if bunker != null:
+		player = bunker.get("player") as PlayerCharacter
+	_critic(player != null, "Бункер", "Игрок создан", "", "критический")
+	if player != null:
+		var p0 := player.global_position
+		await _critic_hold(KEY_W, 24)
+		var moved := p0.distance_to(player.global_position)
+		_critic(moved > 0.35, "Бункер", "Игрок идёт по миру", "%.2f м" % moved)
+		_critic(player.is_on_floor(), "Бункер", "Игрок стоит на полу",
+			"y=%.2f" % player.global_position.y)
+		# Камера не должна наследовать поворот силуэта.
+		var cam_basis := player.cam.global_transform.basis
+		player.visual.rotation.y += 0.9
+		await get_tree().physics_frame
+		_critic(cam_basis.is_equal_approx(player.cam.global_transform.basis),
+			"Бункер", "Камера независима от силуэта")
+		player.visual.rotation.y -= 0.9
+
+	var npcs := get_tree().get_nodes_in_group("npc")
+	_critic(npcs.size() >= 7, "Бункер", "Жители и экипаж в мире", "%d NPC" % npcs.size())
+	var armed := 0
+	for n in npcs:
+		if n is NpcBody and (n as NpcBody).is_armed():
+			armed += 1
+	_critic(armed >= 1, "Бункер", "У экипажа есть оружие", "%d вооружены" % armed)
+
+	if bunker != null and player != null:
+		for kind in ["board", "farm", "generator", "trader", "npc", "train"]:
+			var it := _critic_interactable(kind)
+			if it == null:
+				_critic(false, "Бункер", "Объект «%s» найден" % kind)
+				continue
+			it.interact(player)
+			await get_tree().create_timer(0.08).timeout
+			var opened := bool(bunker.get("_modal_open"))
+			_critic(opened, "Бункер", "Окно «%s» открывается" % kind)
+			bunker.call("_close_modal")
+			await get_tree().create_timer(0.06).timeout
+			_critic(not bool(bunker.get("_modal_open")),
+				"Бункер", "Окно «%s» закрывается" % kind)
+		_critic(bool(player.get("_mouse_look")), "Бункер", "После окна управление возвращается")
+
+		bunker.call("_toggle_pause")
+		await get_tree().create_timer(0.08).timeout
+		_critic(bool(bunker.get("_paused")), "Бункер", "Пауза открывается")
+		bunker.call("_toggle_pause")
+		await get_tree().create_timer(0.08).timeout
+		_critic(not bool(bunker.get("_paused")), "Бункер", "Пауза снимается")
+
+		# Стена депо останавливает игрока. Разворачиваем камеру на стену,
+		# иначе W уводит в сторону и проверка ничего не доказывает.
+		player.pivot.rotation.y = 0.0
+		player.set("_yaw", 0.0)
+		player.global_position = Vector3(0.0, 0.3, -14.0)
+		player.velocity = Vector3.ZERO
+		await get_tree().physics_frame
+		await _critic_hold(KEY_W, 42)
+		var z_wall: float = player.global_position.z
+		_critic(z_wall < -15.5 and z_wall > -16.65, "Бункер", "Стена не пропускает",
+			"z=%.2f" % z_wall)
+
+	# --- Поезд --------------------------------------------------------------
+	_on_travel("depot_yard", "")
+	await get_tree().create_timer(0.5).timeout
+	_critic(current != null and current.scene_file_path.find("TrainTransit") >= 0,
+		"Поезд", "Посадка в состав", "", "критический")
+	var transit := current
+	if transit != null:
+		var d0 := float(transit.get("_distance"))
+		await get_tree().create_timer(0.5).timeout
+		var d1 := float(transit.get("_distance"))
+		_critic(d1 > d0 + 0.4, "Поезд", "Состав набирает ход", "%.1f м" % (d1 - d0))
+		transit.call("_do_arrive")
+		transit.emit_signal("arrived")
+		await get_tree().create_timer(0.9).timeout
+
+	# --- Вылазка: стрельба, лут, смерть -------------------------------------
+	var ex := current as Expedition
+	_critic(ex != null, "Вылазка", "Прибытие открывает локацию", "", "критический")
+	if ex != null and ex.player != null:
+		_critic(ex._containers >= 10, "Вылазка", "Контейнеры расставлены",
+			"%d" % ex._containers)
+		ex.call("_spawn_raiders")
+		await get_tree().create_timer(0.25).timeout
+		var raiders := get_tree().get_nodes_in_group("raider")
+		_critic(raiders.size() > 0, "Вылазка", "Рейдеры выходят на маршрут",
+			"%d" % raiders.size())
+
+		var ammo0: int = ex.player.ammo
+		var fired: bool = ex.player.try_shoot()
+		await get_tree().physics_frame
+		_critic(fired and ex.player.ammo == ammo0 - 1, "Вылазка",
+			"Выстрел расходует патрон", "%d → %d" % [ammo0, ex.player.ammo])
+
+		ex.player.ammo = 1
+		ex.player.reserve = 30
+		ex.player.reload()
+		await get_tree().create_timer(1.55).timeout
+		_critic(ex.player.ammo == 24 and ex.player.reserve == 7, "Вылазка",
+			"Перезарядка меняет магазин", "%d / %d" % [ex.player.ammo, ex.player.reserve])
+
+		ex.player.melee()
+		_critic(ex.player._melee_left > 0.0, "Вылазка", "Удар прикладом запускается")
+		await get_tree().create_timer(0.65).timeout
+
+		var weight0: float = ex._loot_weight
+		var looted := 0
+		for it in get_tree().get_nodes_in_group("interactable"):
+			if it is Interactable and str((it as Interactable).kind) == "loot":
+				(it as Interactable).interact(ex.player)
+				looted += 1
+				if looted >= 3:
+					break
+		await get_tree().create_timer(0.1).timeout
+		_critic(ex._loot_weight > weight0, "Вылазка", "Лут попадает в сумку",
+			"%.1f кг" % ex._loot_weight)
+
+		ex.player.set("_invuln", 0.0)
+		ex.player.take_damage(999.0)
+		await get_tree().create_timer(2.75).timeout
+		_critic(current != null and current.scene_file_path.find("Bunker") >= 0,
+			"Вылазка", "Смерть возвращает в бункер", "", "критический")
+	else:
+		_critic(false, "Вылазка", "Игрок вылазки создан", "", "критический")
+
+	# --- Вылазка: эвакуация с добычей --------------------------------------
+	_on_travel("sorting_hill", "")
+	await get_tree().create_timer(0.45).timeout
+	if current != null and current.scene_file_path.find("TrainTransit") >= 0:
+		current.call("_do_arrive")
+		current.emit_signal("arrived")
+		await get_tree().create_timer(0.9).timeout
+	ex = current as Expedition
+	_critic(ex != null, "Вылазка", "Повторный выезд работает", "", "критический")
+	if ex != null and ex.player != null:
+		var mats0: float = float(GameState.resources.get("materials", 0))
+		var looted2 := 0
+		for it in get_tree().get_nodes_in_group("interactable"):
+			if it is Interactable and str((it as Interactable).kind) == "loot":
+				(it as Interactable).interact(ex.player)
+				looted2 += 1
+				if looted2 >= 4:
+					break
+		await get_tree().create_timer(0.1).timeout
+		_critic(ex._loot_weight > 0.0, "Вылазка", "Сумка не пуста перед эвакуацией")
+		ex.player.global_position = ex._extract_pos + Vector3(0, 0.2, 0)
+		ex.player.velocity = Vector3.ZERO
+		await get_tree().physics_frame
+		ex.call("_try_extract")
+		_critic(bool(ex.get("_ended")), "Вылазка", "Эвакуация запускается")
+		await get_tree().create_timer(2.75).timeout
+		_critic(current != null and current.scene_file_path.find("Bunker") >= 0,
+			"Вылазка", "Эвакуация возвращает в бункер", "", "критический")
+		var mats1: float = float(GameState.resources.get("materials", 0))
+		_critic(mats1 > mats0, "Вылазка", "Добыча зачислена в бункер",
+			"%.0f → %.0f" % [mats0, mats1])
+	else:
+		_critic(false, "Вылазка", "Повторная вылазка не открылась", "", "критический")
+
+	_critic_write_report()
+	var fails := 0
+	for row in _critic_rows:
+		if not bool(row["ok"]):
+			fails += 1
+	var ms := Time.get_ticks_msec() - t0
+	print("CRITIC TEST: %s checks=%d failed=%d time=%.1fs" % [
+		"PASS" if fails == 0 else "FAIL", _critic_rows.size(), fails, ms / 1000.0])
+	AudioDirector.stop_all()
+	await get_tree().process_frame
+	get_tree().quit(0 if fails == 0 else 1)
+
+
+func _critic_write_report() -> void:
+	var fails := 0
+	var sections: Array[String] = []
+	var grouped := {}
+	for row in _critic_rows:
+		var sec := str(row["section"])
+		if not grouped.has(sec):
+			grouped[sec] = []
+			sections.append(sec)
+		(grouped[sec] as Array).append(row)
+		if not bool(row["ok"]):
+			fails += 1
+
+	var version := str(ProjectSettings.get_setting("application/config/version", "0.1.2"))
+	var lines: Array[String] = []
+	lines.append("# STATION ZERO: DEAD LINE — отчёт критика")
+	lines.append("")
+	lines.append("Дата: %s" % Time.get_datetime_string_from_system())
+	lines.append("Версия: %s" % version)
+	lines.append("Движок: Godot %s, headless" % str(Engine.get_version_info().get("string", "")))
+	lines.append("")
+	lines.append("## Итог")
+	lines.append("")
+	lines.append("- Проверок: **%d**" % _critic_rows.size())
+	lines.append("- Провалено: **%d**" % fails)
+	lines.append("- Статус: **%s**" % ("PASS" if fails == 0 else "FAIL"))
+	lines.append("")
+	for sec in sections:
+		lines.append("## %s" % sec)
+		lines.append("")
+		for row in grouped[sec]:
+			var ok := bool(row["ok"])
+			var mark := "x" if ok else " "
+			var line := "- [%s] %s" % [mark, str(row["name"])]
+			if not ok:
+				line += " — *%s*" % str(row["priority"])
+			var detail := str(row["detail"])
+			if detail != "":
+				line += " (%s)" % detail
+			lines.append(line)
+		lines.append("")
+
+	var path := OS.get_environment("SZ_REPORT")
+	if path == "":
+		path = ProjectSettings.globalize_path("user://critic_report.md")
+	var dir := path.get_base_dir()
+	if dir != "":
+		DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		printerr("CRITIC REPORT: cannot write %s" % path)
+		return
+	f.store_string("\n".join(lines) + "\n")
+	f.close()
+	print("CRITIC REPORT: %s" % path)
+
+
+func _run_loop_test() -> void:
+	GameState.start_new_game()
+	goto_bunker()
+	await get_tree().create_timer(0.3).timeout
+	var fail: Array[String] = []
+
+	_on_travel("depot_yard", "")
+	await get_tree().create_timer(0.3).timeout
+	if not (current is Node) or current.scene_file_path.find("TrainTransit") < 0:
+		fail.append("transit not loaded")
+
+	current._do_arrive()
+	current.arrived.emit()
+	await get_tree().create_timer(0.6).timeout
+	if current == null or current.scene_file_path.find("Expedition") < 0:
+		fail.append("expedition not loaded")
+	var ex: Expedition = (current if (current is Expedition) else null)
+	var loot_before: float = float(GameState.resources.get("materials", 0))
+	if ex:
+		for it in get_tree().get_nodes_in_group("interactable"):
+			if str(it.get("kind")) == "loot":
+				it.interact(null)
+		ex.player.global_position = ex._extract_pos
+		ex._try_extract()
+	await get_tree().create_timer(3.2).timeout
+	if current == null or current.scene_file_path.find("Bunker") < 0:
+		fail.append("bunker not restored")
+	if float(GameState.resources.get("materials", 0)) <= loot_before:
+		fail.append("materials did not grow after extraction")
+	print("LOOP TEST: ", "PASS" if fail.is_empty() else "FAIL")
+	for f in fail:
+		print("  - ", f)
+	AudioDirector.stop_all()
+	await get_tree().create_timer(0.1).timeout
+	get_tree().quit(0 if fail.is_empty() else 1)
+
+
+func _build_fade() -> void:
+	fade_layer = CanvasLayer.new()
+	fade_layer.layer = 200
+	add_child(fade_layer)
+	fade = ColorRect.new()
+	fade.color = Color(0.02, 0.02, 0.02, 1.0)
+	fade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fade_layer.add_child(fade)
+
+
+var _fps_label: Label
+var _fps_accum := 0.0
+var _fps_frames := 0
+
+
+func _build_fps_overlay() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 190
+	add_child(layer)
+	_fps_label = Label.new()
+	_fps_label.visible = false
+	_fps_label.position = Vector2(12, 8)
+	_fps_label.add_theme_font_size_override("font_size", 13)
+	_fps_label.add_theme_color_override("font_color", Color("#8fbf9f"))
+	_fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	_fps_label.add_theme_constant_override("outline_size", 4)
+	layer.add_child(_fps_label)
+
+
+func _process(delta: float) -> void:
+	if _fps_label == null:
+		return
+	_fps_accum += delta
+	_fps_frames += 1
+	if _fps_accum >= 0.5:
+		var fps := _fps_frames / _fps_accum
+		_fps_label.text = "FPS %d · draw %d" % [int(fps), RenderingServer.get_rendering_info(
+			RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)]
+		_fps_accum = 0.0
+		_fps_frames = 0
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.keycode == KEY_F1:
+		if _fps_label:
+			_fps_label.visible = not _fps_label.visible
+
+
+func _switch(scene: PackedScene) -> Node:
+	if current:
+		current.queue_free()
+		current = null
+	var inst := scene.instantiate()
+	add_child(inst)
+	current = inst
+	fade.color.a = 1.0
+	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tw := create_tween()
+	tw.tween_property(fade, "color:a", 0.0, 0.45)
+	return inst
+
+
+func goto_menu() -> void:
+	GameState.is_running = false
+	var m := _switch(MENU)
+	m.new_game_requested.connect(_on_new_game)
+	m.continue_requested.connect(_on_continue)
+	m.quit_requested.connect(_on_quit)
+
+
+func _on_new_game() -> void:
+	GameState.start_new_game()
+	goto_bunker()
+
+
+func _on_continue() -> void:
+	if SaveSystem.load_game():
+		goto_bunker()
+
+
+func _on_quit() -> void:
+	if GameState.has_active_game():
+		SaveSystem.save_game(true)
+	get_tree().quit()
+
+
+func goto_bunker() -> void:
+	var b := _switch(BUNKER)
+	b.travel_requested.connect(_on_travel)
+	b.exit_requested.connect(goto_menu)
+
+
+func _on_travel(location_id: String, task_id: String) -> void:
+	_location_id = location_id
+	_route = DataDB.LOCATIONS.get(location_id, {})
+	_pending_task = task_id
+	var t := _switch(TRANSIT)
+	t.setup(_route, _pending_task)
+	t.arrived.connect(_on_arrived)
+	t.cancelled.connect(goto_bunker)
+
+
+func _on_arrived() -> void:
+	# Прибытие = вылазка. Игрок выходит из состава и работает в мире.
+	var e := _switch(EXPEDITION)
+	e.setup(_location_id, _route, _pending_task)
+	e.finished.connect(_on_expedition_finished)
+
+
+func _on_expedition_finished(success: bool, loot: Dictionary, reason: String) -> void:
+	var objective_met := GameState.is_objective_met(_pending_task, loot)
+	GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met)
+	_pending_task = ""
+	_location_id = ""
+	goto_bunker()

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "note": "Каталог огнестрельного и метательного оружия. Отображается в оружейном шкафу бункера.",
+  "categories": [
+    {"id": "pistols", "name": "Пистолеты"},
+    {"id": "primitive", "name": "Луки, арбалеты, копья"},
+    {"id": "rifles", "name": "Автоматы и пистолеты-пулемёты"},
+    {"id": "shotguns", "name": "Дробовики"},
+    {"id": "snipers", "name": "Снайперские винтовки"}
+  ],
+  "weapons": [
+    {"id": "makarov", "name": "Пистолет Макарова", "category": "pistols"},
+    {"id": "glock", "name": "Glock", "category": "pistols"},
+    {"id": "desert_eagle", "name": "Desert Eagle", "category": "pistols"},
+    {"id": "usp", "name": "USP", "category": "pistols"},
+    {"id": "revolver", "name": "Револьвер", "category": "pistols"},
+
+    {"id": "bow", "name": "Лук", "category": "primitive"},
+    {"id": "spear", "name": "Копьё", "category": "primitive"},
+    {"id": "crossbow", "name": "Арбалет", "category": "primitive"},
+
+    {"id": "ak47", "name": "АК-47", "category": "rifles"},
+    {"id": "ak74", "name": "АК-74", "category": "rifles"},
+    {"id": "m4", "name": "M4", "category": "rifles"},
+    {"id": "groza", "name": "ОЦ-14 «Гроза»", "category": "rifles"},
+    {"id": "sako_m90", "name": "Sako M90", "category": "rifles"},
+    {"id": "mp5", "name": "MP5", "category": "rifles"},
+
+    {"id": "shotguns_tbd", "name": "Дробовики", "category": "shotguns", "note": "Модели уточняются."},
+    {"id": "snipers_tbd", "name": "Снайперские винтовки", "category": "snipers", "note": "Модели уточняются."}
+  ]
+}

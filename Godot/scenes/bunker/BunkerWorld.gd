@@ -175,6 +175,9 @@ func _build_extra_lights() -> void:
 		[Vector3(4.0, 4.8, 17.0), 1.2, 11.0],
 		[Vector3(-22.0, 4.6, 10.0), 1.3, 12.0],
 		[Vector3(-26.0, 4.6, -6.0), 1.1, 12.0],
+		# Передние ворота: раньше эта сторона зала была чёрной.
+		[Vector3(0.0, 6.0, 20.0), 1.5, 14.0],
+		[Vector3(-20.0, 5.4, 21.0), 1.1, 12.0],
 	]
 	for s in spots:
 		var l := OmniLight3D.new()
@@ -463,8 +466,9 @@ func _build_npcs() -> void:
 		add_child(n)
 		var tag := Label3D.new()
 		tag.text = "%s · %s" % [p["name"], DataDB.get_role_name(p["role"])]
-		tag.font_size = 34
-		tag.pixel_size = 0.005
+		tag.font_size = 30
+		# 0.005 давал ~10 px на дистанции разговора — имя не читалось.
+		tag.pixel_size = 0.010
 		tag.modulate = Color("#cfc6ae")
 		tag.outline_size = 8
 		tag.outline_modulate = Color(0, 0, 0, 0.85)
@@ -572,9 +576,15 @@ func _build_ui() -> void:
 	var hint_panel := PanelContainer.new()
 	hint_panel.add_theme_stylebox_override("panel", UITheme.panel_style(
 		Color(0.04, 0.05, 0.045, 0.62), Color(0.18, 0.20, 0.18, 0.7), 3))
-	hint_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	hint_panel.position = Vector2(-436, 16)
-	hint_panel.custom_minimum_size = Vector2(420, 0)
+	# Якорь top-right сам по себе растит панель вверх и обрезает текст о край
+	# экрана. Поэтому задаём прямоугольник смещениями, а не position.
+	hint_panel.anchor_left = 1.0
+	hint_panel.anchor_right = 1.0
+	hint_panel.offset_left = -436.0
+	hint_panel.offset_top = 16.0
+	hint_panel.offset_right = -16.0
+	hint_panel.offset_bottom = 52.0
+	hint_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	root.add_child(hint_panel)
 	hint_label = UITheme.dim_label("WASD  ·  SHIFT бег  ·  E действие  ·  ESC пауза", 12)
 	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT

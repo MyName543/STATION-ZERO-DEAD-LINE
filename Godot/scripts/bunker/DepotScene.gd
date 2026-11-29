@@ -214,6 +214,16 @@ func _build_structure() -> void:
 			_box(Vector3(0.12, 2.0, 3.6), Vector3(sx - side * 0.38, 6.2, z2), _mats["steel_dark"])
 			_box(Vector3(0.14, 0.6, 1.6), Vector3(sx - side * 0.40, 4.6, z2 - 0.8), _mats["rust"])
 
+	# Передняя стена (z=+24). Коллайдер тут был, а видимой стены нет:
+	# игрок видел чёрную пустоту и упирался в невидимую плоскость.
+	for i in range(8):
+		var fx := -28.0 + i * 8.0
+		_box(Vector3(8.0, 10.5, 0.7), Vector3(fx, 5.25, 24.0), _mats["concrete"])
+	# Закрытые ворота по центру
+	_box(Vector3(8.0, 8.0, 0.9), Vector3(0, 4.0, 23.8), _mats["steel_dark"])
+	for gx in [-2.6, 2.6]:
+		_box(Vector3(0.18, 8.0, 0.12), Vector3(gx, 4.0, 23.3), _mats["steel"])
+	_box(Vector3(5.6, 0.18, 0.14), Vector3(0, 7.2, 23.3), _mats["amber"])
 	# Колонны и фермы
 	for i in range(6):
 		var x := -25.0 + i * 10.0

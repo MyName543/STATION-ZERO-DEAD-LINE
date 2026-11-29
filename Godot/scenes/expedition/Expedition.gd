@@ -155,6 +155,15 @@ func _build_environment() -> void:
 	sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
 
+	# Мягкая подсветка фасадов: солнце сзади оставляло стены чёрными,
+	# и площадка читалась силуэтом без деталей.
+	var fill := DirectionalLight3D.new()
+	fill.rotation_degrees = Vector3(-18, 145, 0)
+	fill.light_color = Color("#8fa39b")
+	fill.light_energy = 0.6
+	fill.shadow_enabled = false
+	add_child(fill)
+
 
 func _build_ground() -> void:
 	var g := _mesh_box(self, Vector3(150, 1, 150), Vector3(0, -0.5, 24), _mats["gravel"])
@@ -241,21 +250,23 @@ func _build_wrecks() -> void:
 
 
 func _build_landmark() -> void:
+	# Площадка стоит по центру кадра, а не у левого края: игрок выходит
+	# из состава и сразу видит, куда идти.
 	match str(route.get("landmark", "warehouse")):
 		"crane":
-			_build_crane(Vector3(-24, 0, 32))
+			_build_crane(Vector3(-6, 0, 30))
 		"rift":
-			_build_rift(Vector3(10, 0, 34))
+			_build_rift(Vector3(4, 0, 32))
 		"garage":
-			_build_garage(Vector3(20, 0, 32))
+			_build_garage(Vector3(6, 0, 31))
 		"shop":
-			_build_shop(Vector3(20, 0, 33))
+			_build_shop(Vector3(6, 0, 32))
 		"houses":
-			_build_houses(Vector3(18, 0, 32))
+			_build_houses(Vector3(6, 0, 32))
 		"factory":
-			_build_factory(Vector3(22, 0, 34))
+			_build_factory(Vector3(6, 0, 33))
 		_:
-			_build_warehouse(Vector3(22, 0, 34))
+			_build_warehouse(Vector3(6, 0, 32))
 
 
 func _is_rift() -> bool:
@@ -274,6 +285,8 @@ func _build_garage(pos: Vector3) -> void:
 			_mesh_box(g, Vector3(0.28, 5.2, 0.28), p, _mats["steel"])
 			_add_cyl_collision(0.18, 5.2, pos + p)
 	_mesh_box(g, Vector3(18.4, 0.3, 14.4), Vector3(0, 5.3, 0), _mats["steel"])
+	# Вывеска на козырьке: тёмный навес иначе сливается с небом.
+	_mesh_box(g, Vector3(6.0, 0.34, 0.08), Vector3(0, 5.0, -7.15), _mats["amber"])
 	# Колонки
 	for x in [-3.0, 3.0]:
 		_mesh_box(g, Vector3(0.8, 1.6, 0.6), Vector3(x, 0.95, -1.0), _mats["rust"])
@@ -282,6 +295,7 @@ func _build_garage(pos: Vector3) -> void:
 	# Подсобка
 	_mesh_box(g, Vector3(4.2, 3.0, 3.4), Vector3(6.4, 1.5, -3.6), _mats["concrete"])
 	_mesh_box(g, Vector3(1.0, 2.0, 0.12), Vector3(4.6, 1.0, -2.0), _mats["rust"])
+	_mesh_box(g, Vector3(1.0, 0.7, 0.06), Vector3(6.6, 1.9, -5.32), _mats["warm"])
 	_add_box_collision(Vector3(4.2, 3.0, 3.4), pos + Vector3(6.4, 1.5, -3.6), Vector3.ZERO)
 	var l := OmniLight3D.new()
 	l.light_color = Color("#ffc68a")
@@ -297,29 +311,35 @@ func _build_shop(pos: Vector3) -> void:
 	g.position = pos
 	add_child(g)
 	_mesh_box(g, Vector3(12, 0.3, 10), Vector3(0, 0.15, 0), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(12, 4.2, 0.4), Vector3(0, 2.1, -5.0), _mats["concrete"])
+	# Глухая стена сзади, вход — со стороны подхода игрока (−Z).
+	_mesh_box(g, Vector3(12, 4.2, 0.4), Vector3(0, 2.1, 5.0), _mats["concrete"])
 	_mesh_box(g, Vector3(0.4, 4.2, 10), Vector3(-6.0, 2.1, 0), _mats["concrete"])
 	_mesh_box(g, Vector3(0.4, 4.2, 10), Vector3(6.0, 2.1, 0), _mats["concrete"])
-	_mesh_box(g, Vector3(3.2, 4.2, 0.4), Vector3(-4.4, 2.1, 5.0), _mats["concrete"])
-	_mesh_box(g, Vector3(3.2, 4.2, 0.4), Vector3(4.4, 2.1, 5.0), _mats["concrete"])
+	_mesh_box(g, Vector3(3.2, 4.2, 0.4), Vector3(-4.4, 2.1, -5.0), _mats["concrete"])
+	_mesh_box(g, Vector3(3.2, 4.2, 0.4), Vector3(4.4, 2.1, -5.0), _mats["concrete"])
 	_mesh_box(g, Vector3(12.4, 0.3, 10.4), Vector3(0, 4.35, 0), _mats["steel"])
-	# Стеллажи и прилавок
+	# Витрины и вывеска над проломом.
+	for x in [-4.4, 4.4]:
+		_mesh_box(g, Vector3(1.5, 1.1, 0.06), Vector3(x, 2.3, -5.22), _mats["warm"])
+	_mesh_box(g, Vector3(3.4, 0.34, 0.08), Vector3(0, 3.85, -5.22), _mats["amber"])
+	# Стеллажи у задней стены и прилавок у входа.
 	for x in [-3.6, 0.0, 3.6]:
-		_mesh_box(g, Vector3(2.6, 1.8, 0.6), Vector3(x, 0.9, -3.4), _mats["wood"])
-	_mesh_box(g, Vector3(4.0, 1.1, 0.8), Vector3(0, 0.55, 2.6), _mats["wood"])
-	_add_box_collision(Vector3(12, 4.2, 0.4), pos + Vector3(0, 2.1, -5.0), Vector3.ZERO)
+		_mesh_box(g, Vector3(2.6, 1.8, 0.6), Vector3(x, 0.9, 3.4), _mats["wood"])
+	_mesh_box(g, Vector3(4.0, 1.1, 0.8), Vector3(0, 0.55, -2.6), _mats["wood"])
+	_add_box_collision(Vector3(12, 4.2, 0.4), pos + Vector3(0, 2.1, 5.0), Vector3.ZERO)
 	_add_box_collision(Vector3(0.4, 4.2, 10), pos + Vector3(-6.0, 2.1, 0), Vector3.ZERO)
 	_add_box_collision(Vector3(0.4, 4.2, 10), pos + Vector3(6.0, 2.1, 0), Vector3.ZERO)
-	_add_box_collision(Vector3(3.2, 4.2, 0.4), pos + Vector3(-4.4, 2.1, 5.0), Vector3.ZERO)
-	_add_box_collision(Vector3(3.2, 4.2, 0.4), pos + Vector3(4.4, 2.1, 5.0), Vector3.ZERO)
-	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(-3.6, 0.9, -3.4), Vector3.ZERO)
-	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(0.0, 0.9, -3.4), Vector3.ZERO)
-	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(3.6, 0.9, -3.4), Vector3.ZERO)
+	_add_box_collision(Vector3(3.2, 4.2, 0.4), pos + Vector3(-4.4, 2.1, -5.0), Vector3.ZERO)
+	_add_box_collision(Vector3(3.2, 4.2, 0.4), pos + Vector3(4.4, 2.1, -5.0), Vector3.ZERO)
+	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(-3.6, 0.9, 3.4), Vector3.ZERO)
+	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(0.0, 0.9, 3.4), Vector3.ZERO)
+	_add_box_collision(Vector3(2.6, 1.8, 0.6), pos + Vector3(3.6, 0.9, 3.4), Vector3.ZERO)
+	_add_box_collision(Vector3(4.0, 1.1, 0.8), pos + Vector3(0, 0.55, -2.6), Vector3.ZERO)
 	var l := OmniLight3D.new()
 	l.light_color = Color("#ffc68a")
-	l.light_energy = 2.0
-	l.omni_range = 12.0
-	l.position = Vector3(0, 3.4, 0)
+	l.light_energy = 2.2
+	l.omni_range = 13.0
+	l.position = Vector3(0, 3.4, -1.0)
 	g.add_child(l)
 
 
@@ -335,14 +355,17 @@ func _build_houses(pos: Vector3) -> void:
 		g.add_child(h)
 		_mesh_box(h, Vector3(6.0, 3.2, 5.0), Vector3(0, 1.6, 0), _mats["concrete"])
 		_mesh_box(h, Vector3(6.6, 0.3, 5.6), Vector3(0, 3.35, 0), _mats["rust"])
-		_mesh_box(h, Vector3(1.0, 1.4, 0.08), Vector3(-1.2, 1.9, 2.52), _mats["warm"])
-		_mesh_box(h, Vector3(1.0, 1.4, 0.08), Vector3(1.2, 1.9, 2.52), _mats["warm"])
+		# Окна и дверь — на стороне подхода (−Z), иначе игрок видит
+		# глухую коробку и не понимает, что дом жилой.
+		_mesh_box(h, Vector3(1.0, 1.4, 0.08), Vector3(-1.2, 1.9, -2.52), _mats["warm"])
+		_mesh_box(h, Vector3(1.0, 1.4, 0.08), Vector3(1.2, 1.9, -2.52), _mats["warm"])
+		_mesh_box(h, Vector3(0.9, 1.9, 0.06), Vector3(0, 0.95, -2.52), _mats["rust"])
 		_add_box_collision(Vector3(6.0, 3.2, 5.0), pos + Vector3(hx, 1.6, 0), Vector3.ZERO)
 	var l := OmniLight3D.new()
 	l.light_color = Color("#ffb877")
 	l.light_energy = 2.2
 	l.omni_range = 18.0
-	l.position = Vector3(0, 3.0, 5.0)
+	l.position = Vector3(0, 3.0, -5.0)
 	g.add_child(l)
 
 
@@ -352,24 +375,29 @@ func _build_factory(pos: Vector3) -> void:
 	g.position = pos
 	add_child(g)
 	_mesh_box(g, Vector3(20, 0.3, 14), Vector3(0, 0.15, 0), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(20, 6.0, 0.5), Vector3(0, 3.0, -7.0), _mats["concrete"])
+	# Глухая стена сзади, ворота — со стороны подхода игрока (−Z).
+	_mesh_box(g, Vector3(20, 6.0, 0.5), Vector3(0, 3.0, 7.0), _mats["concrete"])
 	_mesh_box(g, Vector3(0.5, 6.0, 14), Vector3(-10.0, 3.0, 0), _mats["concrete"])
 	_mesh_box(g, Vector3(0.5, 6.0, 14), Vector3(10.0, 3.0, 0), _mats["concrete"])
-	_mesh_box(g, Vector3(6.0, 6.0, 0.5), Vector3(-7.0, 3.0, 7.0), _mats["concrete"])
-	_mesh_box(g, Vector3(6.0, 6.0, 0.5), Vector3(7.0, 3.0, 7.0), _mats["concrete"])
+	_mesh_box(g, Vector3(6.0, 6.0, 0.5), Vector3(-7.0, 3.0, -7.0), _mats["concrete"])
+	_mesh_box(g, Vector3(6.0, 6.0, 0.5), Vector3(7.0, 3.0, -7.0), _mats["concrete"])
 	_mesh_box(g, Vector3(20.4, 0.4, 14.4), Vector3(0, 6.2, 0), _mats["steel"])
+	# Светящиеся окна на фасаде и полоса над воротами.
+	for x in [-7.0, 7.0]:
+		_mesh_box(g, Vector3(2.2, 1.1, 0.06), Vector3(x, 4.2, -7.27), _mats["warm"])
+	_mesh_box(g, Vector3(5.0, 0.4, 0.08), Vector3(0, 5.4, -7.27), _mats["amber"])
 	# Труба
-	_mesh_cyl(g, 1.1, 9.0, Vector3(7.0, 4.5, -4.0), _mats["rust"], Vector3.ZERO, 12)
-	_add_cyl_collision(1.15, 9.0, pos + Vector3(7.0, 4.5, -4.0))
+	_mesh_cyl(g, 1.1, 9.0, Vector3(7.0, 4.5, 4.0), _mats["rust"], Vector3.ZERO, 12)
+	_add_cyl_collision(1.15, 9.0, pos + Vector3(7.0, 4.5, 4.0))
 	# Станки
 	for x in [-5.0, 0.0, 5.0]:
-		_mesh_box(g, Vector3(3.0, 1.4, 1.4), Vector3(x, 0.7, -2.0), _mats["steel"])
-		_add_box_collision(Vector3(3.0, 1.4, 1.4), pos + Vector3(x, 0.7, -2.0), Vector3.ZERO)
-	_add_box_collision(Vector3(20, 6.0, 0.5), pos + Vector3(0, 3.0, -7.0), Vector3.ZERO)
+		_mesh_box(g, Vector3(3.0, 1.4, 1.4), Vector3(x, 0.7, 2.0), _mats["steel"])
+		_add_box_collision(Vector3(3.0, 1.4, 1.4), pos + Vector3(x, 0.7, 2.0), Vector3.ZERO)
+	_add_box_collision(Vector3(20, 6.0, 0.5), pos + Vector3(0, 3.0, 7.0), Vector3.ZERO)
 	_add_box_collision(Vector3(0.5, 6.0, 14), pos + Vector3(-10.0, 3.0, 0), Vector3.ZERO)
 	_add_box_collision(Vector3(0.5, 6.0, 14), pos + Vector3(10.0, 3.0, 0), Vector3.ZERO)
-	_add_box_collision(Vector3(6.0, 6.0, 0.5), pos + Vector3(-7.0, 3.0, 7.0), Vector3.ZERO)
-	_add_box_collision(Vector3(6.0, 6.0, 0.5), pos + Vector3(7.0, 3.0, 7.0), Vector3.ZERO)
+	_add_box_collision(Vector3(6.0, 6.0, 0.5), pos + Vector3(-7.0, 3.0, -7.0), Vector3.ZERO)
+	_add_box_collision(Vector3(6.0, 6.0, 0.5), pos + Vector3(7.0, 3.0, -7.0), Vector3.ZERO)
 	var l := OmniLight3D.new()
 	l.light_color = Color("#ffc68a")
 	l.light_energy = 2.6
@@ -384,10 +412,11 @@ func _build_warehouse(pos: Vector3) -> void:
 	add_child(g)
 	_mesh_box(g, Vector3(16, 0.3, 11), Vector3(0, 0.15, 0), _mats["concrete"])
 	# Стены с проломами
-	_mesh_box(g, Vector3(16, 4.6, 0.5), Vector3(0, 2.3, -5.4), _mats["concrete_dark"])
+	# Глухая стена — сзади, пролом — со стороны подхода игрока (−Z).
+	_mesh_box(g, Vector3(16, 4.6, 0.5), Vector3(0, 2.3, 5.4), _mats["concrete_dark"])
 	_mesh_box(g, Vector3(0.5, 4.6, 11), Vector3(-7.8, 2.3, 0), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(5.0, 4.6, 0.5), Vector3(-5.2, 2.3, 5.4), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(6.0, 4.6, 0.5), Vector3(4.6, 2.3, 5.4), _mats["concrete_dark"])
+	_mesh_box(g, Vector3(5.0, 4.6, 0.5), Vector3(-5.2, 2.3, -5.4), _mats["concrete_dark"])
+	_mesh_box(g, Vector3(6.0, 4.6, 0.5), Vector3(4.6, 2.3, -5.4), _mats["concrete_dark"])
 	# Балки и обрушенная кровля
 	for i in 4:
 		_mesh_box(g, Vector3(16.4, 0.3, 0.4), Vector3(0, 4.7, -4.0 + i * 2.8), _mats["steel"])
@@ -401,12 +430,14 @@ func _build_warehouse(pos: Vector3) -> void:
 	add_child(l)
 	var lamp := _mesh_box(g, Vector3(1.0, 0.1, 0.4), Vector3(0, 4.2, 0), _mats["warm"])
 	lamp.rotation.z = 0.1
-	_add_box_collision(Vector3(16, 4.6, 0.5), pos + Vector3(0, 2.3, -5.4), Vector3.ZERO)
+	# Тёплая полоса над проломом: фасад читается в темноте.
+	_mesh_box(g, Vector3(4.0, 0.12, 0.08), Vector3(0, 4.1, -5.66), _mats["warm"])
+	_add_box_collision(Vector3(16, 4.6, 0.5), pos + Vector3(0, 2.3, 5.4), Vector3.ZERO)
 	_add_box_collision(Vector3(0.5, 4.6, 11), pos + Vector3(-7.8, 2.3, 0), Vector3.ZERO)
 	# Передняя стена с проломом: два простенка. Без коллизий игрок проходит
 	# сквозь бетон, хотя рядом стоит лут.
-	_add_box_collision(Vector3(5.0, 4.6, 0.5), pos + Vector3(-5.2, 2.3, 5.4), Vector3.ZERO)
-	_add_box_collision(Vector3(6.0, 4.6, 0.5), pos + Vector3(4.6, 2.3, 5.4), Vector3.ZERO)
+	_add_box_collision(Vector3(5.0, 4.6, 0.5), pos + Vector3(-5.2, 2.3, -5.4), Vector3.ZERO)
+	_add_box_collision(Vector3(6.0, 4.6, 0.5), pos + Vector3(4.6, 2.3, -5.4), Vector3.ZERO)
 
 
 func _build_crane(pos: Vector3) -> void:
@@ -539,11 +570,9 @@ func _build_containers() -> void:
 	var guard := 0
 	while placed.size() < count and guard < 200:
 		guard += 1
-		var a := rng.randf_range(0, TAU)
-		var d := rng.randf_range(15.0, 40.0)
-		var p := Vector3(cos(a) * d, 0, 12.0 + sin(a) * d)
-		if p.z < 4.0:
-			continue
+		# Двор перед площадкой: контейнеры не попадают внутрь декораций
+		# (у домов и цехов сплошные коллайдеры) и не уезжают за спину.
+		var p := Vector3(rng.randf_range(-30.0, 30.0), 0, rng.randf_range(5.0, 27.0))
 		var ok := true
 		for q in placed:
 			if q.distance_to(p) < 5.0:
@@ -606,7 +635,9 @@ func _build_squad() -> void:
 			break
 		var m := SquadMember.new()
 		m.setup(p, player, i)
-		m.position = player.global_position + Vector3(-1.8 + i * 1.8, 0.2, 2.0)
+		# По бокам, а не перед игроком: иначе первый кадр и прицел
+		# перекрывает спина спутника.
+		m.position = player.global_position + Vector3(-2.2 + i * 4.4, 0.2, 0.8)
 		m.rotation.y = player.rotation.y
 		m.state_changed.connect(_on_squad_state)
 		add_child(m)

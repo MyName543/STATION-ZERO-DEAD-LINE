@@ -157,7 +157,11 @@ func _update_label() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam:
 		var d := cam.global_position.distance_to(global_position + Vector3(0, 1.8, 0))
-		show = d > 3.0 and d < 28.0
+		show = d > 2.4 and d < 18.0
+		if show:
+			# Держим подпись примерно одного размера на экране. Фиксированный
+			# pixel_size на 8–10 м превращал имя в серую пылинку.
+			_label.pixel_size = clampf(d * 0.0012, 0.0038, 0.02)
 	if player != null and is_instance_valid(player) and player.has_method("is_aiming") and player.is_aiming():
 		show = false
 	_label.visible = show
@@ -179,7 +183,7 @@ func _pick_target() -> void:
 
 
 func _follow(delta: float) -> void:
-	var side := -1.8 + float(slot) * 1.8
+	var side := -2.2 + float(slot) * 4.4
 	var desired := player.global_position + player.global_transform.basis * Vector3(side, 0.0, 2.1)
 	var to := desired - global_position
 	to.y = 0.0

@@ -916,7 +916,7 @@ func _run_critic_test() -> void:
 	_critic(armed >= 1, "Бункер", "У экипажа есть оружие", "%d вооружены" % armed)
 
 	if bunker != null and player != null:
-		for kind in ["board", "farm", "generator", "trader", "npc", "train"]:
+		for kind in ["board", "farm", "generator", "trader", "npc", "train", "armory"]:
 			var it := _critic_interactable(kind)
 			if it == null:
 				_critic(false, "Бункер", "Объект «%s» найден" % kind)
@@ -962,6 +962,8 @@ func _run_critic_test() -> void:
 		var d1 := float(transit.get("_distance"))
 		_critic(d1 > d0 + 0.4, "Поезд", "Состав набирает ход", "%.1f м" % (d1 - d0))
 		transit.call("_do_arrive")
+		_critic(Input.mouse_mode == Input.MOUSE_MODE_VISIBLE,
+			"Поезд", "Курсор виден после прибытия", "", "критический")
 		transit.emit_signal("arrived")
 		await get_tree().create_timer(0.9).timeout
 

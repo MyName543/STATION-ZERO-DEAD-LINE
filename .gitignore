@@ -7,3 +7,5 @@ Build/
 
 # Локальные тестовые выгрузки
 Reports/_shots/
+Reports/visual_shots/
+Reports/_hud_crop.png

@@ -96,6 +96,12 @@ func _do_arrive() -> void:
 	AudioDirector.play_2d("horn", -11.0)
 	if _arrive_btn:
 		_arrive_btn.visible = true
+	if _progress:
+		# Даже если прибытие вызвано кнопкой «Пропустить», полоса должна
+		# показывать завершённый путь, а не 10%.
+		_progress.value = 100.0
+	if _speed_label:
+		_speed_label.text = "0 км/ч"
 	if _event_label:
 		_event_label.text = "Состав остановлен. Далее — только пешком."
 	_events = []

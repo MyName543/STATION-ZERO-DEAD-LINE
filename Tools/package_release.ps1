@@ -54,25 +54,72 @@ $zipName = "StationZero-v$Version.zip"
 $zip = Join-Path $releases $zipName
 if (Test-Path $zip) { Remove-Item $zip }
 
-Write-Host "== Упаковка $zip ==" -ForegroundColor Cyan
-Compress-Archive -Path @(
-    $gameExe,
-    (Join-Path $build "launcher_config.json"),
-    (Join-Path $build "version.txt")
-) -DestinationPath $zip -CompressionLevel Optimal
+# Собираем архив из отдельной папки-снимка. Compress-Archive иногда читает
+# старую версию только что перезаписанного exe из кэша Windows — тогда хеш
+# в манифесте не совпадает с содержимым архива и лаунчер отклоняет
+# обновление. Копия + проверка архива после упаковки исключают это.
+$stage = Join-Path $releases "_stage"
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+New-Item -ItemType Directory -Force $stage | Out-Null
+
+$payload = @(
+    @{ name = "StationZero.exe"; src = $gameExe },
+    @{ name = "launcher_config.json"; src = (Join-Path $build "launcher_config.json") },
+    @{ name = "version.txt"; src = (Join-Path $build "version.txt") }
+)
+foreach ($item in $payload) {
+    if (-not (Test-Path -LiteralPath $item.src)) {
+        throw "Не найден $($item.src). Соберите релиз заново."
+    }
+    Copy-Item -LiteralPath $item.src -Destination (Join-Path $stage $item.name) -Force
+}
 
 # Манифест описывает только те файлы, которые лаунчер имеет право заменить.
 # version.txt пишет сам лаунчер, launcher_config.json не перезаписывается.
 Write-Host "== Манифест обновления ==" -ForegroundColor Cyan
 $fileEntries = @()
 foreach ($name in @("StationZero.exe")) {
-    $path = Join-Path $build $name
+    $path = Join-Path $stage $name
     $fileEntries += [ordered]@{
         path   = $name
         size   = (Get-Item $path).Length
         sha256 = (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLower()
     }
 }
+
+Write-Host "== Упаковка $zip ==" -ForegroundColor Cyan
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+    $stage, $zip,
+    [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+# Проверяем, что в архиве лежат именно те байты, которые описаны в манифесте.
+# Без этой проверки битый релиз уходит на GitHub и ломает автообновление.
+Write-Host "== Проверка архива ==" -ForegroundColor Cyan
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    foreach ($f in $fileEntries) {
+        $entry = $archive.GetEntry($f.path)
+        if ($null -eq $entry) { throw "В архиве нет $($f.path)." }
+        if ($entry.Length -ne $f.size) {
+            throw "Размер $($f.path) в архиве ($($entry.Length)) не совпал с манифестом ($($f.size))."
+        }
+        $stream = $entry.Open()
+        try {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $hashBytes = $sha.ComputeHash($stream)
+            } finally { $sha.Dispose() }
+        } finally { $stream.Dispose() }
+        $hex = -join ($hashBytes | ForEach-Object { $_.ToString("x2") })
+        if ($hex -ne $f.sha256) {
+            throw "Хеш $($f.path) в архиве не совпал с манифестом."
+        }
+    }
+} finally {
+    $archive.Dispose()
+}
+Remove-Item $stage -Recurse -Force
 
 $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
 $zipSize = (Get-Item $zip).Length
@@ -106,7 +153,7 @@ Write-Host "Готово: $zip ($size МБ)" -ForegroundColor Green
 Write-Host "Манифест: $manifestPath" -ForegroundColor Green
 Write-Host ""
 Write-Host "Дальше:" -ForegroundColor Yellow
-Write-Host "  1. Создайте публичный репозиторий на GitHub (бесплатно)."
-Write-Host "  2. В Build\launcher_config.json укажите `"repo`": `"owner/repo`" и пересоберите лаунчер."
-Write-Host "  3. gh release create v$Version `"$zip`" `"$manifestPath`" --title `"STATION ZERO v$Version`" --notes `"...`""
-Write-Host "  4. Раздайте игрокам StationZeroLauncher.exe + launcher_config.json + version.txt."
+Write-Host "  1. Убедитесь, что Build\launcher_config.json указывает на нужный репозиторий."
+Write-Host "  2. Опубликуйте релиз:"
+Write-Host "     gh release create v$Version `"$zip`" `"$manifestPath`" --title `"STATION ZERO v$Version`" --notes `"...`""
+Write-Host "  3. Раздайте игрокам StationZeroLauncher.exe + launcher_config.json + version.txt."

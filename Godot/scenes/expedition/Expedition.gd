@@ -54,6 +54,7 @@ var _squad: Array[Node] = []
 var _squad_state: Dictionary = {}
 var _squad_names: Dictionary = {}
 var _containers := 0
+var _containers_ready := false
 var _searched := 0
 var _ended := false
 var _paused := false
@@ -98,7 +99,8 @@ func _build_materials() -> void:
 	_mats["concrete"] = _mat(Color("#3f3d36"), 0.95)
 	_mats["concrete_dark"] = _mat(Color("#302e29"), 0.95)
 	_mats["rust"] = _mat(Color("#5a2f1d"), 0.9, 0.25)
-	_mats["steel"] = _mat(Color("#33383a"), 0.55, 0.6)
+	# Меньше металла: на низком солнце сталь уходила в чёрное зеркало.
+	_mats["steel"] = _mat(Color("#3a4144"), 0.6, 0.35)
 	_mats["wood"] = _mat(Color("#3a2a1a"), 0.9)
 	_mats["amber"] = _mat(Color("#d99a34"), 0.4, 0.0, Color("#ff9a22"), 3.0)
 	_mats["teal"] = _mat(Color("#2c6360"), 0.4, 0.0, Color("#3fa8a0"), 1.8)
@@ -213,6 +215,8 @@ func _build_rails() -> void:
 			if location_id == "rift_edge":
 				r.rotation_degrees = Vector3(0, 0, sin(i * 1.3 + tz) * 4.0)
 			add_child(r)
+			# Свежие шпалы и блестящий металл слишком выбивались из ночи.
+			_tint_model(r, 0.58)
 
 
 func _build_wrecks() -> void:
@@ -226,23 +230,29 @@ func _build_wrecks() -> void:
 	]
 	if location_id == "sorting_hill":
 		spots.append([Vector3(4, 0, 26.0), 12.0, 90.0])
-		spots.append([Vector3(-8, 0, 34.0), -9.0, 270.0])
+		# Второй вагон стоял вплотную к основанию крана и прорезал его.
+		spots.append([Vector3(-18, 0, 36.0), -9.0, 270.0])
 	for s in spots:
 		var w := WAGON.instantiate()
 		w.position = s[0]
 		w.rotation_degrees = Vector3(0, s[2], s[1] * 0.25)
 		add_child(w)
-		_add_box_collision(Vector3(3.2, 3.6, 13.0), s[0] + Vector3(0, 1.8, 0), Vector3(0, deg_to_rad(s[2]), 0))
-		# Ржавые заплаты
+		# Коллайдер по фактическим габаритам модели. Прежняя коробка
+		# 3.2×3.6×13 была повёрнута поперёк вагона на 0°/180°.
+		_add_model_collision(w)
+		# Ржавые заплаты. Крепим к вагону в локальных координатах, иначе
+		# при повороте состава они оставались висеть в воздухе поперёк пути.
 		for i in 3:
-			var patch := _mesh_box(self, Vector3(rng.randf_range(0.8, 2.2), rng.randf_range(0.4, 1.1), 0.04),
-				s[0] + Vector3(rng.randf_range(-4, 4), rng.randf_range(1.2, 3.0), 0), _mats["rust"],
-				Vector3(0, s[2] + rng.randf_range(-25, 25), 0))
-			patch.position.z += 1.62 if s[2] < 90.0 else 0.0
+			var side := -1.0 if i % 2 == 0 else 1.0
+			_mesh_box(w, Vector3(rng.randf_range(0.8, 2.2), rng.randf_range(0.4, 1.1), 0.04),
+				Vector3(rng.randf_range(-4, 4), rng.randf_range(1.2, 3.0), side * 1.79),
+				_mats["rust"], Vector3(0, rng.randf_range(-25, 25), 0))
 
-	# Груды металлолома
+	# Груды металлолома. Держим их в стороне от центрального прохода:
+	# иначе случайная груда вставала прямо перед камерой и закрывала вид.
 	for i in 12:
-		var p := Vector3(rng.randf_range(-40, 40), 0.3, rng.randf_range(2, 50))
+		var side := -1.0 if rng.randf() < 0.5 else 1.0
+		var p := Vector3(side * rng.randf_range(10.0, 40.0), 0.3, rng.randf_range(10.0, 50.0))
 		var pile_size := Vector3(rng.randf_range(1.2, 2.6), rng.randf_range(0.3, 0.8), rng.randf_range(1.0, 2.2))
 		var pile_rot := Vector3(rng.randf_range(-0.2, 0.2), deg_to_rad(rng.randf_range(0, 180)), deg_to_rad(rng.randf_range(-8, 8)))
 		_mesh_box(self, pile_size, p, _mats["rust"], pile_rot)
@@ -284,7 +294,8 @@ func _build_garage(pos: Vector3) -> void:
 			var p := Vector3(sx * 6.5, 2.6, sz * 5.0)
 			_mesh_box(g, Vector3(0.28, 5.2, 0.28), p, _mats["steel"])
 			_add_cyl_collision(0.18, 5.2, pos + p)
-	_mesh_box(g, Vector3(18.4, 0.3, 14.4), Vector3(0, 5.3, 0), _mats["steel"])
+	# Бетонный козырёк вместо стального: сталь на ночном небе была чёрной.
+	_mesh_box(g, Vector3(18.4, 0.3, 14.4), Vector3(0, 5.3, 0), _mats["concrete"])
 	# Вывеска на козырьке: тёмный навес иначе сливается с небом.
 	_mesh_box(g, Vector3(6.0, 0.34, 0.08), Vector3(0, 5.0, -7.15), _mats["amber"])
 	# Колонки
@@ -299,10 +310,17 @@ func _build_garage(pos: Vector3) -> void:
 	_add_box_collision(Vector3(4.2, 3.0, 3.4), pos + Vector3(6.4, 1.5, -3.6), Vector3.ZERO)
 	var l := OmniLight3D.new()
 	l.light_color = Color("#ffc68a")
-	l.light_energy = 2.2
-	l.omni_range = 16.0
-	l.position = Vector3(0, 4.6, 0)
+	l.light_energy = 3.0
+	l.omni_range = 18.0
+	l.position = Vector3(0, 4.4, 0)
 	g.add_child(l)
+	# Подсветка переднего края: колонки и вывеска не тонут в тени козырька.
+	var front := OmniLight3D.new()
+	front.light_color = Color("#ffc68a")
+	front.light_energy = 1.8
+	front.omni_range = 11.0
+	front.position = Vector3(0, 4.2, -4.5)
+	g.add_child(front)
 
 
 ## Магазин/почта/участок: небольшое здание с проломом вместо двери.
@@ -404,6 +422,13 @@ func _build_factory(pos: Vector3) -> void:
 	l.omni_range = 18.0
 	l.position = Vector3(0, 5.0, 0)
 	g.add_child(l)
+	# Свет у ворот: снаружи цех читался тёмным прямоугольником.
+	var entry := OmniLight3D.new()
+	entry.light_color = Color("#ffc68a")
+	entry.light_energy = 2.2
+	entry.omni_range = 12.0
+	entry.position = Vector3(0, 3.0, -6.0)
+	g.add_child(entry)
 
 
 func _build_warehouse(pos: Vector3) -> void:
@@ -413,10 +438,11 @@ func _build_warehouse(pos: Vector3) -> void:
 	_mesh_box(g, Vector3(16, 0.3, 11), Vector3(0, 0.15, 0), _mats["concrete"])
 	# Стены с проломами
 	# Глухая стена — сзади, пролом — со стороны подхода игрока (−Z).
-	_mesh_box(g, Vector3(16, 4.6, 0.5), Vector3(0, 2.3, 5.4), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(0.5, 4.6, 11), Vector3(-7.8, 2.3, 0), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(5.0, 4.6, 0.5), Vector3(-5.2, 2.3, -5.4), _mats["concrete_dark"])
-	_mesh_box(g, Vector3(6.0, 4.6, 0.5), Vector3(4.6, 2.3, -5.4), _mats["concrete_dark"])
+	# Светлее, чем раньше: тёмный бетон на фоне ночи читался чёрной дырой.
+	_mesh_box(g, Vector3(16, 4.6, 0.5), Vector3(0, 2.3, 5.4), _mats["concrete"])
+	_mesh_box(g, Vector3(0.5, 4.6, 11), Vector3(-7.8, 2.3, 0), _mats["concrete"])
+	_mesh_box(g, Vector3(5.0, 4.6, 0.5), Vector3(-5.2, 2.3, -5.4), _mats["concrete"])
+	_mesh_box(g, Vector3(6.0, 4.6, 0.5), Vector3(4.6, 2.3, -5.4), _mats["concrete"])
 	# Балки и обрушенная кровля
 	for i in 4:
 		_mesh_box(g, Vector3(16.4, 0.3, 0.4), Vector3(0, 4.7, -4.0 + i * 2.8), _mats["steel"])
@@ -427,11 +453,25 @@ func _build_warehouse(pos: Vector3) -> void:
 	l.light_energy = 2.4
 	l.omni_range = 14.0
 	l.position = Vector3(0, 3.4, 0)
-	add_child(l)
+	g.add_child(l)
+	# Свет у самого пролома: фасад и вход должны читаться с улицы.
+	var entry := OmniLight3D.new()
+	entry.light_color = Color("#ffc68a")
+	entry.light_energy = 2.2
+	entry.omni_range = 11.0
+	entry.position = Vector3(0, 2.6, -4.7)
+	g.add_child(entry)
 	var lamp := _mesh_box(g, Vector3(1.0, 0.1, 0.4), Vector3(0, 4.2, 0), _mats["warm"])
 	lamp.rotation.z = 0.1
 	# Тёплая полоса над проломом: фасад читается в темноте.
 	_mesh_box(g, Vector3(4.0, 0.12, 0.08), Vector3(0, 4.1, -5.66), _mats["warm"])
+	# Стеллажи и ящики внутри: без них проём выглядел чёрной дырой.
+	for x in [-4.6, 0.0, 4.6]:
+		_mesh_box(g, Vector3(2.2, 2.2, 0.8), Vector3(x, 1.1, 4.5), _mats["wood"])
+		_add_box_collision(Vector3(2.2, 2.2, 0.8), pos + Vector3(x, 1.1, 4.5), Vector3.ZERO)
+	for p in [Vector3(-4.2, 0.5, 2.0), Vector3(3.6, 0.5, 1.4), Vector3(-1.0, 0.5, 3.2)]:
+		_mesh_box(g, Vector3(1.2, 1.0, 1.1), p, _mats["wood"])
+		_add_box_collision(Vector3(1.2, 1.0, 1.1), pos + p, Vector3.ZERO)
 	_add_box_collision(Vector3(16, 4.6, 0.5), pos + Vector3(0, 2.3, 5.4), Vector3.ZERO)
 	_add_box_collision(Vector3(0.5, 4.6, 11), pos + Vector3(-7.8, 2.3, 0), Vector3.ZERO)
 	# Передняя стена с проломом: два простенка. Без коллизий игрок проходит
@@ -461,7 +501,7 @@ func _build_crane(pos: Vector3) -> void:
 	l.light_energy = 2.0
 	l.omni_range = 10.0
 	l.position = Vector3(-1.0, 10.6, 0)
-	add_child(l)
+	g.add_child(l)
 	_add_box_collision(Vector3(6, 12, 6), pos + Vector3(0, 6, 0), Vector3.ZERO)
 
 
@@ -475,6 +515,7 @@ func _build_rift(pos: Vector3) -> void:
 		r.position = Vector3(-30 + i * 12.0, 0.0, 0)
 		r.rotation_degrees = Vector3(0, 0, i * 5.0)
 		g.add_child(r)
+		_tint_model(r, 0.58)
 	# Кристаллы
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 91
@@ -490,7 +531,7 @@ func _build_rift(pos: Vector3) -> void:
 	l.light_energy = 3.0
 	l.omni_range = 20.0
 	l.position = Vector3(0, 4.0, 0)
-	add_child(l)
+	g.add_child(l)
 	# Парящие обломки
 	for i in 7:
 		var p := Vector3(rng.randf_range(-8, 8), rng.randf_range(2.0, 6.0), rng.randf_range(-5, 5))
@@ -553,6 +594,9 @@ func _build_extraction() -> void:
 
 
 func _build_containers() -> void:
+	# Ждём физический кадр: коллайдеры площадки должны попасть в пространство,
+	# иначе проверка пересечений их не видит.
+	await get_tree().physics_frame
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242 + hash(location_id)
 	var count := int(route.get("containers", 10 + int(route.get("risk", 1))))
@@ -567,12 +611,27 @@ func _build_containers() -> void:
 		placed.append(p0)
 		_spawn_container(p0, rng0)
 	_containers = count
+
+	var space := get_world_3d().direct_space_state
+	var probe := BoxShape3D.new()
+	probe.size = Vector3(1.4, 1.4, 1.4)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = probe
+	query.collision_mask = 1
+	query.collide_with_areas = false
+	query.collide_with_bodies = true
+
+	var spawn := Vector2(0.0, 7.5)
 	var guard := 0
-	while placed.size() < count and guard < 200:
+	while placed.size() < count and guard < 300:
 		guard += 1
 		# Двор перед площадкой: контейнеры не попадают внутрь декораций
 		# (у домов и цехов сплошные коллайдеры) и не уезжают за спину.
-		var p := Vector3(rng.randf_range(-30.0, 30.0), 0, rng.randf_range(5.0, 27.0))
+		var p := Vector3(rng.randf_range(-30.0, 30.0), 0, rng.randf_range(5.0, 25.0))
+		# Не ставим ящик в игрока и в отряд: раньше бочка могла оказаться
+		# прямо в ногах на первом кадре.
+		if Vector2(p.x, p.z).distance_to(spawn) < 4.5:
+			continue
 		var ok := true
 		for q in placed:
 			if q.distance_to(p) < 5.0:
@@ -580,8 +639,14 @@ func _build_containers() -> void:
 				break
 		if not ok:
 			continue
+		# Проверка по реальным коллайдерам: стены, столбы, вагоны, кучи.
+		# Коробка приподнята над землёй, чтобы не задевать саму площадку.
+		query.transform = Transform3D(Basis(), p + Vector3(0, 0.85, 0))
+		if not space.intersect_shape(query, 1).is_empty():
+			continue
 		placed.append(p)
 		_spawn_container(p, rng)
+	_containers_ready = true
 
 
 func _spawn_container(p: Vector3, rng: RandomNumberGenerator) -> void:
@@ -689,6 +754,48 @@ func _add_box_collision(size: Vector3, pos: Vector3, rot: Vector3) -> void:
 	bs.size = size
 	cs.shape = bs
 	body.add_child(cs)
+
+
+## Коробка по фактическому AABB модели. Так вагон не «короче» своего меша
+## и коллайдер не оказывается повёрнут поперёк, если модель длинная по X.
+func _add_model_collision(model: Node3D) -> void:
+	var box := _model_aabb(model)
+	if box.size == Vector3.ZERO:
+		return
+	_add_box_collision(box.size, box.get_center(), Vector3.ZERO)
+
+
+## Приглушает материалы модели, не меняя общий ресурс GLB.
+func _tint_model(node: Node, factor: float) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			for s in mi.mesh.get_surface_count():
+				var mat := mi.get_active_material(s)
+				if mat is StandardMaterial3D:
+					var copy := (mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+					copy.albedo_color = copy.albedo_color.darkened(1.0 - factor)
+					copy.metallic = minf(copy.metallic, 0.4)
+					mi.set_surface_override_material(s, copy)
+	for c in node.get_children():
+		_tint_model(c, factor)
+
+
+func _model_aabb(node: Node) -> AABB:
+	var out := AABB()
+	var has := false
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null:
+			out = mi.global_transform * mi.get_aabb()
+			has = true
+	for c in node.get_children():
+		var b := _model_aabb(c)
+		if b.size == Vector3.ZERO:
+			continue
+		out = b if not has else out.merge(b)
+		has = true
+	return out
 
 
 ## Цилиндрический коллайдер для столбов и кристаллов: вертикальный,
@@ -1107,9 +1214,10 @@ func _build_ui() -> void:
 	toast.modulate.a = 0.0
 	root.add_child(toast)
 
-	banner = UITheme.label("", 26, UITheme.TEXT)
+	banner = UITheme.label("", 24, UITheme.TEXT)
 	banner.set_anchors_preset(Control.PRESET_CENTER)
-	banner.position = Vector2(-400, -190)
+	# Выше площадки: баннер не должен закрывать фасад в первый кадр.
+	banner.position = Vector2(-400, -310)
 	banner.custom_minimum_size = Vector2(800, 0)
 	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))

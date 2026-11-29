@@ -167,7 +167,8 @@ func _run_smoke_test() -> void:
 		print("  - ", f)
 	SaveSystem.delete_save()
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fails.is_empty() else 1)
 
 
@@ -283,7 +284,8 @@ func _run_settings_test() -> void:
 	for f in fails:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fails.is_empty() else 1)
 
 
@@ -293,14 +295,41 @@ func _run_expedition_test() -> void:
 	_route = DataDB.LOCATIONS[_location_id]
 	var ex := _switch(EXPEDITION)
 	ex.setup(_location_id, _route, "")
+	# Контейнеры расставляются после физического кадра: проверяем, что они
+	# успели появиться, а не считаем пустую сцену.
+	var wait := 0
+	while not bool(ex.get("_containers_ready")) and wait < 180:
+		await get_tree().physics_frame
+		wait += 1
 	await get_tree().process_frame
 
 	var fails: Array[String] = []
+	if not bool(ex.get("_containers_ready")):
+		fails.append("containers placement timed out")
 	var containers := 0
+	var nearest := 999.0
 	for it in get_tree().get_nodes_in_group("interactable"):
-		if str(it.get("kind")) == "loot":
+		if str(it.get("kind")) == "loot" and ex.is_ancestor_of(it):
 			containers += 1
+			var d := Vector2(it.global_position.x, it.global_position.z).distance_to(Vector2(0, 7.5))
+			nearest = minf(nearest, d)
 			it.interact(null)
+	if nearest < 4.0:
+		fails.append("container spawned on player: %.2f m" % nearest)
+
+	# Коллайдер вагона должен совпадать с габаритами модели, а не быть
+	# повёрнутой поперёк коробкой. Проверяем размеры коробки напрямую.
+	var wagon_box_ok := false
+	for c in ex.get_children():
+		if not (c is StaticBody3D):
+			continue
+		for s in c.get_children():
+			if s is CollisionShape3D and s.shape is BoxShape3D:
+				var sz: Vector3 = (s.shape as BoxShape3D).size
+				if sz.z > 11.0 and sz.z < 14.0 and sz.x > 2.5 and sz.x < 4.5:
+					wagon_box_ok = true
+	if not wagon_box_ok:
+		fails.append("wreck collider does not match visual size")
 	print("EXPEDITION TEST: containers=%d bag=%.0f kinds=%d" % [containers, ex._loot_weight, ex._loot.size()])
 	if containers != 12:
 		fails.append("containers != 12 (%d)" % containers)
@@ -367,6 +396,10 @@ func _run_expedition_test() -> void:
 		var probe := EXPEDITION.instantiate()
 		add_child(probe)
 		probe.setup(str(id), DataDB.LOCATIONS[id], "")
+		var probe_wait := 0
+		while not bool(probe.get("_containers_ready")) and probe_wait < 180:
+			await get_tree().physics_frame
+			probe_wait += 1
 		await get_tree().process_frame
 		var probe_containers := 0
 		for it in get_tree().get_nodes_in_group("interactable"):
@@ -384,7 +417,7 @@ func _run_expedition_test() -> void:
 	for f in fails:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().create_timer(0.1).timeout
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fails.is_empty() else 1)
 
 
@@ -558,7 +591,8 @@ func _run_rig_test() -> void:
 	for f in fail:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fail.is_empty() else 1)
 
 
@@ -660,7 +694,8 @@ func _run_npc_test() -> void:
 	for f in fail:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fail.is_empty() else 1)
 
 
@@ -731,7 +766,9 @@ func _run_bunker_test() -> void:
 	for f in fail:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало,
+	# и на выходе оставались два объекта AudioStream*.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fail.is_empty() else 1)
 
 
@@ -760,6 +797,16 @@ func _run_shots() -> void:
 	await get_tree().create_timer(1.1).timeout
 	await _shot(dir, "03_bunker")
 
+	# Оружейный шкаф: каталог из 23 единиц должен читаться, а не обрезаться.
+	var armory := _critic_interactable("armory")
+	if armory != null and current != null:
+		armory.interact(current.get("player"))
+		await get_tree().create_timer(0.35).timeout
+		await _shot(dir, "03b_armory")
+		if current.has_method("_close_modal"):
+			current.call("_close_modal")
+		await get_tree().create_timer(0.2).timeout
+
 	if current != null and current.has_method("_toggle_pause"):
 		current.call("_toggle_pause")
 		await get_tree().create_timer(0.35).timeout
@@ -783,10 +830,15 @@ func _run_shots() -> void:
 	await _shot(dir, "08_expedition_aim")
 	Input.action_release("aim")
 
-	# Новые площадки из каталога: проверяем, что каждая собирается и видна.
-	for loc in ["gas_station", "mall", "houses"]:
+	# Все площадки: базовые маршруты и 10 локаций из locations.json.
+	var shot_locations: Array[String] = ["depot_yard", "sorting_hill", "rift_edge"]
+	for loc in ContentPlan.locations():
+		var lid := str(loc.get("id", ""))
+		if lid != "" and not shot_locations.has(lid):
+			shot_locations.append(lid)
+	for loc in shot_locations:
 		_on_travel(loc, "")
-		await get_tree().create_timer(1.0).timeout
+		await get_tree().create_timer(0.8).timeout
 		if current != null and current.has_method("_do_arrive"):
 			current.call("_do_arrive")
 		await get_tree().create_timer(0.35).timeout
@@ -802,7 +854,8 @@ func _run_shots() -> void:
 
 	print("SHOTS: %s" % dir)
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0)
 
 
@@ -1059,7 +1112,8 @@ func _run_critic_test() -> void:
 	print("CRITIC TEST: %s checks=%d failed=%d time=%.1fs" % [
 		"PASS" if fails == 0 else "FAIL", _critic_rows.size(), fails, ms / 1000.0])
 	AudioDirector.stop_all()
-	await get_tree().process_frame
+	# Даём аудиопотоку отпустить playback: одного кадра не хватало.
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fails == 0 else 1)
 
 
@@ -1153,7 +1207,7 @@ func _run_loop_test() -> void:
 	for f in fail:
 		print("  - ", f)
 	AudioDirector.stop_all()
-	await get_tree().create_timer(0.1).timeout
+	await get_tree().create_timer(0.25).timeout
 	get_tree().quit(0 if fail.is_empty() else 1)
 
 

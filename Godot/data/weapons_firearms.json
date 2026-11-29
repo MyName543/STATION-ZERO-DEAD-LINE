@@ -26,7 +26,7 @@
     {"id": "sako_m90", "name": "Sako M90", "category": "rifles"},
     {"id": "mp5", "name": "MP5", "category": "rifles"},
 
-    {"id": "shotguns_tbd", "name": "Дробовики", "category": "shotguns", "note": "Модели уточняются."},
-    {"id": "snipers_tbd", "name": "Снайперские винтовки", "category": "snipers", "note": "Модели уточняются."}
+    {"id": "mossberg_500", "name": "Mossberg 500", "category": "shotguns"},
+    {"id": "svd", "name": "СВД", "category": "snipers"}
   ]
 }

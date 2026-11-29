@@ -6,81 +6,81 @@
       "id": "gas_station",
       "name": "Заправка",
       "risk": 2,
-      "loot": ["fuel", "tools"],
+      "loot": ["energy", "components"],
       "rare": ["working_car"],
-      "note": "Рабочая машина выпадает редко."
+      "note": "В боксе иногда остаётся машина на ходу."
     },
     {
       "id": "shop",
       "name": "Магазин",
       "risk": 1,
-      "loot": ["food"],
+      "loot": ["food", "medicine"],
       "rare": ["pistol"],
-      "note": "Иногда попадается пистолет."
+      "note": "За кассой иногда лежит пистолет."
     },
     {
       "id": "mall",
       "name": "Торговый центр",
       "risk": 3,
-      "loot": ["clothes", "backpacks", "consumables"],
+      "loot": ["materials", "food", "medicine", "components"],
       "rare": [],
-      "note": "Большая площадка, высокий риск."
+      "note": "Три этажа, много лута и столько же желающих его забрать."
     },
     {
       "id": "police_station",
       "name": "Полицейский участок",
       "risk": 3,
-      "loot": ["weapons", "armor", "ammo"],
+      "loot": ["components", "materials", "medicine"],
       "rare": [],
-      "note": "Охраняемый объект."
+      "note": "Оружейная и архив. Охраны больше, чем кажется."
     },
     {
       "id": "post_office",
       "name": "Почта",
       "risk": 2,
-      "loot": [],
+      "loot": ["data", "materials", "components"],
       "rare": [],
-      "note": "Назначение уточняется позже."
+      "note": "Письма, посылки и старые документы. Иногда — данные."
     },
     {
       "id": "houses",
       "name": "Дома",
       "risk": 1,
-      "loot": ["food", "seeds"],
+      "loot": ["food", "water", "materials"],
       "rare": [],
-      "note": "Жилой сектор."
+      "note": "Кладовки, печи и огороды. Тихо, пока не стемнеет."
     },
     {
       "id": "warehouse",
       "name": "Склад",
       "risk": 2,
-      "loot": ["components"],
+      "loot": ["components", "materials"],
       "rare": [],
-      "note": "Компоненты для улучшения модулей."
+      "note": "Кабель, крепёж и компоненты для мастерской."
     },
     {
       "id": "factory",
       "name": "Завод",
       "risk": 3,
-      "loot": ["components"],
+      "loot": ["components", "materials", "data"],
       "rare": [],
-      "note": "Компоненты для улучшения, как на складе."
+      "note": "Те же компоненты, что на складе, но охраны больше."
     },
     {
       "id": "car_dealership",
       "name": "Автосалон",
       "risk": 3,
-      "loot": ["tools"],
+      "loot": ["components", "materials", "energy"],
       "rare": ["dying_car"],
-      "note": "Еле живую машину можно украсть."
+      "note": "В дальнем боксе стоит машина, которая ещё заводится."
     },
     {
       "id": "moto_dealership",
       "name": "Мотосалон",
       "risk": 3,
-      "loot": ["tools"],
+      "loot": ["components", "materials", "energy"],
       "rare": ["dying_motorcycle"],
-      "note": "Еле живой мотоцикл можно украсть."
+      "note": "В подсобке — мотоцикл, который ещё держится на колёсах."
     }
   ]
 }

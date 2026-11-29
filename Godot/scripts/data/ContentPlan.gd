@@ -1,12 +1,9 @@
 class_name ContentPlan
 extends RefCounted
 ## Каталог контента: локации и оружие из res://data/*.json.
-## Локации подключены к DataDB.LOCATIONS (маршрут, лут-таблица, тип площадки),
-## оружие — к оружейному шкафу бункера. JSON остаётся источником данных,
-## а ContentPlan проверяет его согласованность на старте и в тестах.
-##
-## Правило: играбельные маршруты живут в DataDB.LOCATIONS; здесь — каталог,
-## из которого DataDB собирает недостающие записи и проверяет схему.
+## JSON задаёт имена, категории и дизайнерские заметки; играбельные маршруты
+## и лут-таблицы живут в DataDB.LOCATIONS. ContentPlan проверяет схему и
+## согласованность каталога с игрой на старте и в тестах.
 
 const PATHS := {
 	"locations": "res://data/locations.json",
@@ -71,6 +68,29 @@ static func validate() -> Array[String]:
 			errors.append("location without name: " + id)
 		if not loc.has("loot") or typeof(loc["loot"]) != TYPE_ARRAY:
 			errors.append("location loot is not an array: " + id)
+		else:
+			for item in loc["loot"]:
+				if not DataDB.RESOURCES.has(str(item)):
+					errors.append("unknown loot id: %s (%s)" % [str(item), id])
+		var risk := int(loc.get("risk", 0))
+		if risk < 1 or risk > 3:
+			errors.append("location risk out of range: %s (%d)" % [id, risk])
+		# Каталог и играбельная запись должны совпадать по имени и риску:
+		# иначе JSON и DataDB расходятся, а игрок видит старое название.
+		if not DataDB.LOCATIONS.has(id):
+			errors.append("location missing from DataDB: " + id)
+		else:
+			var db: Dictionary = DataDB.LOCATIONS[id]
+			if str(db.get("name", "")) != name:
+				errors.append("location name mismatch: " + id)
+			if int(db.get("risk", 0)) != risk:
+				errors.append("location risk mismatch: " + id)
+			var landmark := str(db.get("landmark", ""))
+			if not ["warehouse", "crane", "rift", "garage", "shop", "houses", "factory"].has(landmark):
+				errors.append("unknown landmark: %s (%s)" % [landmark, id])
+			for key in db.get("loot_table", {}):
+				if not DataDB.RESOURCES.has(str(key)):
+					errors.append("unknown loot_table id: %s (%s)" % [str(key), id])
 
 	var melee_ids := {}
 	for w in melee_weapons():

@@ -3,11 +3,11 @@
   "note": "Каталог оружия ближнего боя. Отображается в оружейном шкафу бункера.",
   "weapons": [
     {"id": "knife", "name": "Нож", "category": "blade"},
-    {"id": "hockey_stick", "name": "Клюшка хоккейная", "category": "blunt"},
-    {"id": "baseball_bat", "name": "Бита бейсбольная", "category": "blunt"},
+    {"id": "hockey_stick", "name": "Хоккейная клюшка", "category": "blunt"},
+    {"id": "baseball_bat", "name": "Бейсбольная бита", "category": "blunt"},
     {"id": "shiv", "name": "Заточка", "category": "blade"},
     {"id": "machete", "name": "Мачете", "category": "blade"},
-    {"id": "sword", "name": "Меч", "category": "blade", "note": "Двуручный или две катаны — под вопросом."},
+    {"id": "sword", "name": "Двуручный меч", "category": "blade"},
     {"id": "taser", "name": "Шокер", "category": "electric"}
   ]
 }

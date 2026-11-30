@@ -12,6 +12,9 @@ signal loaded(ok: bool)
 func save_game(autosave := false) -> bool:
 	if not GameState.has_active_game():
 		return false
+	if not Coop.can_save():
+		EventBus.log_added.emit("В совместной смене сохранение ведёт хозяин сеанса.", "hint")
+		return false
 	var payload := {
 		"game": "STATION ZERO: DEAD LINE",
 		"saved_at": Time.get_datetime_string_from_system(),

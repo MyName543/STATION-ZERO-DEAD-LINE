@@ -26,6 +26,11 @@ var _status: Label
 var _bind_buttons: Dictionary = {}
 var _capture_action := ""
 var _capture_button: Button
+var _window_mode_option: OptionButton
+var _resolution_option: OptionButton
+var _custom_resolution: LineEdit
+var _res_windows_label: Label
+var _updating_resolution := false
 
 
 func _ready() -> void:
@@ -54,7 +59,7 @@ func _build() -> void:
 	add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(960, 640)
+	panel.custom_minimum_size = Vector2(920, 620)
 	panel.add_theme_stylebox_override("panel", UITheme.panel_style(
 		Color("#0f1310"), Color("#46503f"), 5, 1))
 	center.add_child(panel)
@@ -103,6 +108,8 @@ func _build() -> void:
 	_build_controls_tab()
 	_build_gameplay_tab()
 	_build_accessibility_tab()
+	if not Settings.display_modes_updated.is_connected(_on_display_modes_updated):
+		Settings.display_modes_updated.connect(_on_display_modes_updated)
 
 	root.add_child(UITheme.separator(1, UITheme.BORDER))
 	var footer := UITheme.hbox(10)
@@ -131,12 +138,10 @@ func _build() -> void:
 func _build_graphics_tab() -> void:
 	var v := _tab("ГРАФИКА")
 	_section(v, "ОКНО")
-	_option(v, "Режим окна", ["В окне", "Полный экран", "Без рамок"],
-		[0, 1, 2], "graphics", "window_mode")
-	_option(v, "Разрешение", ["1280×720", "1600×900", "1920×1080", "2560×1440", "3840×2160"],
-		["1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"],
-		"graphics", "resolution",
-		"Применяется в оконном режиме.")
+	_window_mode_option = _option(v, "Режим окна", ["В окне", "Полный экран", "Без рамок"],
+		[0, 1, 2], "graphics", "window_mode",
+		"«Без рамок» всегда использует родное разрешение монитора.")
+	_resolution_controls(v)
 
 	_section(v, "КАЧЕСТВО")
 	_option(v, "Текстуры", ["Низкое", "Среднее", "Высокое"], [0, 1, 2],
@@ -153,9 +158,10 @@ func _build_graphics_tab() -> void:
 		"%.0f м")
 	_slider(v, "Детализация LOD", 0.5, 2.0, 0.05, "graphics", "lod", "%.2f",
 		"Меньше — подробнее, больше — быстрее.")
-	_option(v, "Сглаживание", ["Выкл", "FXAA", "MSAA 2×", "MSAA 4×", "TAA"],
-		[0, 1, 2, 3, 4], "graphics", "antialiasing",
-		"TAA доступен только в Forward+. В Compatibility включается FXAA.")
+	_option(v, "Сглаживание", ["Выкл", "FXAA (мягче)", "MSAA 2×", "MSAA 4×"],
+		[0, 1, 2, 3], "graphics", "antialiasing",
+		"MSAA сглаживает только 3D и не трогает текст. FXAA — экранный фильтр, "
+		+ "он мягчит весь кадр, включая буквы.")
 
 	_section(v, "СИНХРОНИЗАЦИЯ")
 	_check(v, "Вертикальная синхронизация", "graphics", "vsync")
@@ -166,6 +172,169 @@ func _build_graphics_tab() -> void:
 	_slider(v, "Яркость", 0.6, 1.4, 0.01, "graphics", "brightness", "%.2f")
 	_slider(v, "Контраст", 0.6, 1.4, 0.01, "graphics", "contrast", "%.2f")
 	_slider(v, "Гамма", 0.6, 2.0, 0.01, "graphics", "gamma", "%.2f")
+
+
+## Разрешение: список строится по текущему монитору, плюс поле для любого
+## своего режима. Оба пути пишут одно и то же значение в Settings.
+func _resolution_controls(parent: VBoxContainer) -> void:
+	var row := _row(parent, "Разрешение", Settings.screen_info_text())
+	var box := UITheme.vbox(5)
+	box.custom_minimum_size = Vector2(320, 0)
+	box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+
+	var pick := UITheme.hbox(6)
+	_resolution_option = OptionButton.new()
+	_resolution_option.custom_minimum_size = Vector2(230, 32)
+	_resolution_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_resolution_option.focus_mode = Control.FOCUS_NONE
+	_resolution_option.add_theme_font_size_override("font_size", 13)
+	_style_option(_resolution_option)
+	_resolution_option.item_selected.connect(_on_resolution_selected)
+	pick.add_child(_resolution_option)
+	var refresh := UITheme.small_button("ОБНОВИТЬ")
+	refresh.custom_minimum_size = Vector2(86, 32)
+	refresh.pressed.connect(func():
+		Settings.refresh_display_modes()
+		_fill_resolution_options()
+		_set_status("Опрашиваю видеорежимы Windows...", UITheme.DIM))
+	pick.add_child(refresh)
+	box.add_child(pick)
+	_res_windows_label = UITheme.dim_label("", 10)
+	box.add_child(_res_windows_label)
+	_fill_resolution_options()
+
+	var custom := UITheme.hbox(6)
+	_custom_resolution = LineEdit.new()
+	_custom_resolution.custom_minimum_size = Vector2(150, 30)
+	_custom_resolution.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_custom_resolution.placeholder_text = "1920×1080"
+	_custom_resolution.add_theme_font_size_override("font_size", 13)
+	var current := Settings.parse_resolution(Settings.get_string("graphics", "resolution"))
+	_custom_resolution.text = Settings.resolution_key(
+		current if current != Vector2i.ZERO else Settings.screen_size())
+	_style_line_edit(_custom_resolution)
+	_custom_resolution.text_submitted.connect(func(_t): _apply_custom_resolution())
+	custom.add_child(_custom_resolution)
+	var apply := UITheme.small_button("ПРИМЕНИТЬ")
+	apply.custom_minimum_size = Vector2(118, 30)
+	apply.pressed.connect(_apply_custom_resolution)
+	custom.add_child(apply)
+	box.add_child(custom)
+
+	var fit := UITheme.small_button("ПОДОГНАТЬ ПОД ЭКРАН")
+	fit.custom_minimum_size = Vector2(0, 30)
+	fit.pressed.connect(_fit_screen)
+	box.add_child(fit)
+	box.add_child(UITheme.dim_label(
+		"Своё разрешение работает в окне и полном экране. «Без рамок» — всегда родное.", 10))
+	row.add_child(box)
+
+
+func _fill_resolution_options() -> void:
+	if _resolution_option == null:
+		return
+	_updating_resolution = true
+	_resolution_option.clear()
+	var native := Settings.screen_size()
+	var current := Settings.parse_resolution(Settings.get_string("graphics", "resolution"))
+	var list := Settings.available_resolutions()
+	if current != Vector2i.ZERO and not list.has(current):
+		list.insert(0, current)
+	var selected := 0
+	for i in list.size():
+		var res: Vector2i = list[i]
+		var text := Settings.resolution_text(res)
+		if res == native:
+			text += "  ·  родное"
+		elif Settings.is_windows_mode(res):
+			text += "  ·  Windows"
+		_resolution_option.add_item(text)
+		_resolution_option.set_item_metadata(i, res)
+		if res == current:
+			selected = i
+	if _resolution_option.item_count > 0:
+		_resolution_option.select(selected)
+	if _res_windows_label != null:
+		var win_count := Settings.windows_display_modes().size()
+		if win_count > 0:
+			_res_windows_label.text = "Режимы, которые сообщает Windows: %d." % win_count
+			_res_windows_label.add_theme_color_override("font_color", UITheme.GREEN)
+		elif Settings.display_modes_ready():
+			_res_windows_label.text = "Windows не вернула список режимов — доступны типовые и ручной ввод."
+			_res_windows_label.add_theme_color_override("font_color", UITheme.DIM)
+		else:
+			_res_windows_label.text = "Опрос видеорежимов Windows идёт в фоне..."
+			_res_windows_label.add_theme_color_override("font_color", UITheme.AMBER)
+	_updating_resolution = false
+
+
+func _on_display_modes_updated() -> void:
+	_fill_resolution_options()
+	if _res_windows_label != null and _res_windows_label.text.begins_with("Режимы"):
+		_set_status(_res_windows_label.text, UITheme.GREEN)
+
+
+func _on_resolution_selected(index: int) -> void:
+	if _updating_resolution or _resolution_option == null:
+		return
+	var res: Vector2i = _resolution_option.get_item_metadata(index)
+	var applied := Settings.set_resolution(res)
+	_custom_resolution.text = Settings.resolution_key(applied)
+	if Settings.get_int("graphics", "window_mode") == 2:
+		_set_status("Сохранено: %s. В режиме «Без рамок» действует родное разрешение." %
+			Settings.resolution_text(applied), UITheme.AMBER)
+	elif Settings.get_int("graphics", "window_mode") == 1 \
+			and applied != Settings.screen_size():
+		_set_status("Разрешение: %s. Полный экран запросит его у монитора; если драйвер не поддержит — растянет кадр с %s." %
+			[Settings.resolution_text(applied), Settings.resolution_text(Settings.screen_size())],
+			UITheme.AMBER)
+	elif Settings.get_int("graphics", "window_mode") == 0 \
+			and (applied.x > Settings.screen_usable_size().x or applied.y > Settings.screen_usable_size().y):
+		_set_status("Сохранено: %s. Окно ограничено рабочим столом; для этого режима включите «Полный экран»." %
+			Settings.resolution_text(applied), UITheme.AMBER)
+	else:
+		_set_status("Разрешение: %s." % Settings.resolution_text(applied), UITheme.GREEN)
+
+
+func _apply_custom_resolution() -> void:
+	if _custom_resolution == null:
+		return
+	var res := Settings.parse_resolution(_custom_resolution.text)
+	if res == Vector2i.ZERO:
+		_set_status("Формат: 1920×1080. Минимум %s." %
+			Settings.resolution_text(Settings.MIN_RESOLUTION), UITheme.RED)
+		return
+	var applied := Settings.set_resolution(res)
+	_custom_resolution.text = Settings.resolution_key(applied)
+	_fill_resolution_options()
+	var note := ""
+	if applied != res:
+		note = " (ограничено экраном)"
+	if Settings.get_int("graphics", "window_mode") == 2:
+		_set_status("Сохранено: %s%s. Включите «В окне» или «Полный экран»." %
+			[Settings.resolution_text(applied), note], UITheme.AMBER)
+	elif Settings.get_int("graphics", "window_mode") == 1 \
+			and applied != Settings.screen_size():
+		_set_status("Разрешение: %s%s. Полный экран запросит его у монитора; если драйвер не поддержит — растянет кадр с %s." %
+			[Settings.resolution_text(applied), note, Settings.resolution_text(Settings.screen_size())],
+			UITheme.AMBER)
+	elif Settings.get_int("graphics", "window_mode") == 0 \
+			and (applied.x > Settings.screen_usable_size().x or applied.y > Settings.screen_usable_size().y):
+		_set_status("Сохранено: %s%s. Окно ограничено рабочим столом; включите «Полный экран»." %
+			[Settings.resolution_text(applied), note], UITheme.AMBER)
+	else:
+		_set_status("Разрешение: %s%s." % [Settings.resolution_text(applied), note],
+			UITheme.GREEN)
+
+
+func _fit_screen() -> void:
+	Settings.fit_to_screen()
+	if _window_mode_option != null:
+		_window_mode_option.select(2)
+	_custom_resolution.text = Settings.resolution_key(Settings.screen_size())
+	_fill_resolution_options()
+	_set_status("Полный экран без рамок, родное разрешение %s." %
+		Settings.resolution_text(Settings.screen_size()), UITheme.GREEN)
 
 
 func _build_audio_tab() -> void:
@@ -275,7 +444,7 @@ func _row(parent: VBoxContainer, title: String, hint := "") -> HBoxContainer:
 
 
 func _option(parent: VBoxContainer, title: String, labels: Array, values: Array,
-		section: String, key: String, hint := "") -> void:
+		section: String, key: String, hint := "") -> OptionButton:
 	var row := _row(parent, title, hint)
 	var opt := OptionButton.new()
 	opt.custom_minimum_size = Vector2(270, 34)
@@ -292,6 +461,7 @@ func _option(parent: VBoxContainer, title: String, labels: Array, values: Array,
 	var vals: Array = values
 	opt.item_selected.connect(func(i: int): Settings.set_value(section, key, vals[i]))
 	row.add_child(opt)
+	return opt
 
 
 func _slider(parent: VBoxContainer, title: String, minv: float, maxv: float,
@@ -391,6 +561,24 @@ func _style_option(opt: OptionButton) -> void:
 		Color("#1e1a11"), UITheme.AMBER_DIM, 3))
 	opt.add_theme_color_override("font_color", UITheme.TEXT)
 	opt.add_theme_color_override("font_hover_color", Color.WHITE)
+
+
+func _style_line_edit(edit: LineEdit) -> void:
+	var normal := UITheme.panel_style(Color("#20241f"), Color("#333a34"), 3)
+	normal.content_margin_left = 8
+	normal.content_margin_right = 8
+	normal.content_margin_top = 3
+	normal.content_margin_bottom = 3
+	var focus := UITheme.panel_style(Color("#20241f"), UITheme.AMBER, 3)
+	focus.content_margin_left = 8
+	focus.content_margin_right = 8
+	focus.content_margin_top = 3
+	focus.content_margin_bottom = 3
+	edit.add_theme_stylebox_override("normal", normal)
+	edit.add_theme_stylebox_override("focus", focus)
+	edit.add_theme_color_override("font_color", UITheme.TEXT)
+	edit.add_theme_color_override("font_placeholder_color", UITheme.DIM)
+	edit.add_theme_color_override("caret_color", UITheme.AMBER)
 
 
 func _space(h: int) -> Control:

@@ -6,7 +6,7 @@ config_version=5
 
 config/name="STATION ZERO: DEAD LINE"
 config/description="Постапокалиптический симулятор управления бункером-депо и бронепоездом."
-config/version="0.1.5"
+config/version="0.1.7"
 run/main_scene="res://scenes/Boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
@@ -24,6 +24,17 @@ GameState="*res://autoload/GameState.gd"
 SaveSystem="*res://autoload/SaveSystem.gd"
 Settings="*res://autoload/Settings.gd"
 AudioDirector="*res://autoload/AudioDirector.gd"
+EOSGRuntime="*res://addons/epic-online-services-godot/runtime.gd"
+HPlatform="*res://addons/epic-online-services-godot/heos/hplatform.gd"
+HAuth="*res://addons/epic-online-services-godot/heos/hauth.gd"
+HLobbies="*res://addons/epic-online-services-godot/heos/hlobbies.gd"
+HP2P="*res://addons/epic-online-services-godot/heos/hp2p.gd"
+EOSNet="*res://autoload/EOSNet.gd"
+Coop="*res://autoload/Coop.gd"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/epic-online-services-godot/plugin.cfg")
 
 [display]
 
@@ -31,24 +42,28 @@ window/size/viewport_width=1600
 window/size/viewport_height=900
 window/size/window_width_override=1600
 window/size/window_height_override=900
+window/dpi/allow_hidpi=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 
 [gui]
 
 theme/custom_font="res://assets/fonts/Inter.ttf"
-theme/default_font_multichannel_signed_distance_field=false
-theme/default_font_generate_mipmaps=true
+theme/default_font_multichannel_signed_distance_field=true
+theme/default_font_generate_mipmaps=false
 theme/default_font_antialiasing=1
-theme/default_font_hinting=1
-theme/default_font_subpixel_positioning=1
+theme/default_font_hinting=0
+theme/default_font_subpixel_positioning=0
+# При canvas_items шрифт перерисовывается под масштаб окна, а не растягивается
+# битмапом. Без этого на 2K/4K и при масштабе Windows буквы мылятся.
+fonts/dynamic_fonts/use_oversampling=true
 
 [rendering]
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/default_filters/use_nearest_mipmap_filter=false
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=1
 environment/defaults/default_clear_color=Color(0.03, 0.035, 0.04, 1)
 
 [physics]

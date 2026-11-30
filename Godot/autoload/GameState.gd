@@ -23,6 +23,8 @@ var difficulty: int = 1
 var player_state: Dictionary = {"health": 100.0, "ammo": 24, "reserve": 72}
 
 var is_running := false
+## Гость кооператива не считает симуляцию: мир приходит снимками от хоста.
+var sim_enabled := true
 var autosave_accum := 0.0
 const AUTOSAVE_INTERVAL := 180.0     # реальных секунд
 const HOUR_SECONDS := 14.0           # реальных секунд на игровой час
@@ -37,6 +39,11 @@ func _process(delta: float) -> void:
 	if not is_running:
 		return
 	if not GameState.has_active_game():
+		return
+	if not sim_enabled:
+		return
+	# Autoload Settings может быть уже выгружен при выходе: не шумим ошибками.
+	if not is_inside_tree() or get_node_or_null("/root/Settings") == null:
 		return
 	if not Settings.autosave_enabled():
 		return
@@ -111,6 +118,10 @@ func _emit_all() -> void:
 # ---------------------------------------------------------------------------
 func advance_hours(n: int) -> void:
 	if not has_active_game():
+		return
+	# Гость получает время и события снимками от хоста. Своя симуляция
+	# разъехалась бы с миром хозяина.
+	if not sim_enabled:
 		return
 	for i in n:
 		_tick_hour()
@@ -250,7 +261,7 @@ func add_resource(id: String, amount: float) -> void:
 func add_resources(dict: Dictionary) -> void:
 	for id in dict:
 		add_resource(id, float(dict[id]))
-	EventBus.resources_changed.emit()
+	EventBus.resources_changed.emit(resources)
 
 
 func can_afford(cost: Dictionary) -> bool:
@@ -265,7 +276,7 @@ func spend(cost: Dictionary) -> bool:
 		return false
 	for id in cost:
 		add_resource(id, -float(cost[id]))
-	EventBus.resources_changed.emit()
+	EventBus.resources_changed.emit(resources)
 	return true
 
 
@@ -621,6 +632,27 @@ func add_log(text: String, kind := "info") -> void:
 # ---------------------------------------------------------------------------
 # Сохранение
 # ---------------------------------------------------------------------------
+## Снимок мира для гостя кооператива. Журнал не шлём: тосты приходят
+## отдельными сообщениями, а 120 строк в каждом кадре — лишний трафик.
+func snapshot_dict() -> Dictionary:
+	var d := to_dict()
+	d.erase("log_lines")
+	# Здоровье, патроны и рюкзак — личные. Хозяин не должен перезаписывать
+	# ими состояние гостя.
+	d.erase("player_state")
+	return d
+
+
+## Применяет снимок мира на машине гостя. Симуляция остаётся выключенной,
+## а личные здоровье/патроны сохраняются локальными.
+func apply_snapshot(data: Dictionary) -> void:
+	var personal := player_state.duplicate(true)
+	from_dict(data)
+	player_state = personal
+	sim_enabled = false
+	is_running = false
+
+
 func to_dict() -> Dictionary:
 	return {
 		"version": SAVE_VERSION, "day": day, "hour": hour,

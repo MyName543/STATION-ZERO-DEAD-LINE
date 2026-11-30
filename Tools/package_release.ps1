@@ -1,4 +1,4 @@
-# Сборка релиза STATION ZERO: DEAD LINE
+﻿# Сборка релиза STATION ZERO: DEAD LINE
 # Использование:
 #   powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.2.0
 #   powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.2.0 -SkipExport
@@ -29,23 +29,62 @@ Set-Location $root
 
 $build = Join-Path $root "Build"
 $releases = Join-Path $build "releases"
+$gameExe = Join-Path $build "StationZero.exe"
 New-Item -ItemType Directory -Force $build, $releases | Out-Null
 
+$secretFile = Join-Path $build "eos_secret.json"
+$configFile = Join-Path $root "Godot\data\eos_config.json"
+$configBackup = Join-Path $build "eos_config.template.json"
+
 if (-not $SkipExport) {
-    Write-Host "== Импорт ресурсов ==" -ForegroundColor Cyan
-    & $Godot --headless --path "Godot" --import | Out-Null
-    & $Godot --headless --path "Launcher" --import | Out-Null
+    if (-not (Test-Path $secretFile)) {
+        throw "Не найден Build\eos_secret.json. Положите туда реальные ключи EOS; в репозиторий их коммитить нельзя."
+    }
+    # Секрет подставляется только на время экспорта и сразу возвращается
+    # шаблон, чтобы ключи не попали в исходники и git.
+    Copy-Item -LiteralPath $configFile -Destination $configBackup -Force
+    Copy-Item -LiteralPath $secretFile -Destination $configFile -Force
+    try {
+        Write-Host "== Импорт ресурсов ==" -ForegroundColor Cyan
+        & $Godot --headless --path "Godot" --import | Out-Null
+        & $Godot --headless --path "Launcher" --import | Out-Null
 
-    Write-Host "== Экспорт игры ==" -ForegroundColor Cyan
-    & $Godot --headless --path "Godot" --export-release "Windows Desktop" "..\Build\StationZero.exe"
+        Write-Host "== Экспорт игры ==" -ForegroundColor Cyan
+        & $Godot --headless --path "Godot" --export-release "Windows Desktop" "..\Build\StationZero.exe"
 
-    Write-Host "== Экспорт лаунчера ==" -ForegroundColor Cyan
-    & $Godot --headless --path "Launcher" --export-release "Windows Launcher" "..\Build\StationZeroLauncher.exe"
+        Write-Host "== Экспорт лаунчера ==" -ForegroundColor Cyan
+        & $Godot --headless --path "Launcher" --export-release "Windows Launcher" "..\Build\StationZeroLauncher.exe"
+
+        # Godot иногда возвращает управление до того, как экспорт допишет exe.
+        # Ждём стабильный размер, иначе в архив попадает предыдущая сборка.
+        Write-Host "== Ожидание записи exe ==" -ForegroundColor Cyan
+        $lastSize = -1
+        $stable = 0
+        for ($i = 0; $i -lt 120; $i++) {
+            Start-Sleep -Milliseconds 250
+            if (-not (Test-Path -LiteralPath $gameExe)) { continue }
+            $len = (Get-Item -LiteralPath $gameExe).Length
+            if ($len -eq $lastSize) {
+                $stable++
+            } else {
+                $stable = 0
+                $lastSize = $len
+            }
+            if ($stable -ge 4) { break }
+        }
+    } finally {
+        Copy-Item -LiteralPath $configBackup -Destination $configFile -Force
+        Remove-Item -LiteralPath $configBackup -Force -ErrorAction SilentlyContinue
+    }
 }
 
-$gameExe = Join-Path $build "StationZero.exe"
 if (-not (Test-Path $gameExe)) {
     throw "Не найден $gameExe. Соберите игру или уберите -SkipExport."
+}
+foreach ($required in @("EOSSDK-Win64-Shipping.dll", "libeosg.windows.template_release.x86_64.dll")) {
+    if (-not (Test-Path (Join-Path $build $required))) {
+        throw "Не найден $required. Без EOS-библиотек кооператив не запустится; повторите экспорт."
+    }
 }
 
 Set-Content -Path (Join-Path $build "version.txt") -Value $Version -NoNewline
@@ -62,11 +101,21 @@ $stage = Join-Path $releases "_stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
 
+# EOS SDK и GDExtension лежат рядом с exe. Без них игра с кооперативом
+# не запускается, поэтому они обязаны попасть и в zip, и в манифест.
+$runtimeDlls = @(Get-ChildItem -Path $build -Filter "*.dll" -File -ErrorAction SilentlyContinue)
 $payload = @(
     @{ name = "StationZero.exe"; src = $gameExe },
     @{ name = "launcher_config.json"; src = (Join-Path $build "launcher_config.json") },
     @{ name = "version.txt"; src = (Join-Path $build "version.txt") }
 )
+$launcherExe = Join-Path $build "StationZeroLauncher.exe"
+if (Test-Path -LiteralPath $launcherExe) {
+    $payload += @{ name = "StationZeroLauncher.exe"; src = $launcherExe }
+}
+foreach ($dll in $runtimeDlls) {
+    $payload += @{ name = $dll.Name; src = $dll.FullName }
+}
 foreach ($item in $payload) {
     if (-not (Test-Path -LiteralPath $item.src)) {
         throw "Не найден $($item.src). Соберите релиз заново."
@@ -74,11 +123,19 @@ foreach ($item in $payload) {
     Copy-Item -LiteralPath $item.src -Destination (Join-Path $stage $item.name) -Force
 }
 
+# Страховка от гонки экспорта: копия обязана побайтно совпасть с исходником.
+$srcHash = (Get-FileHash -Algorithm SHA256 -Path $gameExe).Hash.ToLower()
+$stageHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $stage "StationZero.exe")).Hash.ToLower()
+if ($srcHash -ne $stageHash) {
+    throw "Копия StationZero.exe не совпала с собранным файлом. Повторите экспорт."
+}
+
 # Манифест описывает только те файлы, которые лаунчер имеет право заменить.
 # version.txt пишет сам лаунчер, launcher_config.json не перезаписывается.
 Write-Host "== Манифест обновления ==" -ForegroundColor Cyan
 $fileEntries = @()
-foreach ($name in @("StationZero.exe")) {
+$replaceable = @("StationZero.exe") + @($runtimeDlls | ForEach-Object { $_.Name })
+foreach ($name in $replaceable) {
     $path = Join-Path $stage $name
     $fileEntries += [ordered]@{
         path   = $name

@@ -6,6 +6,8 @@ const MENU := preload("res://scenes/ui/MainMenu.tscn")
 const BUNKER := preload("res://scenes/bunker/Bunker.tscn")
 const TRANSIT := preload("res://scenes/train/TrainTransit.tscn")
 const EXPEDITION := preload("res://scenes/expedition/Expedition.tscn")
+const AVATAR := preload("res://scripts/coop/CoopAvatar.gd")
+const EOSNET_SCRIPT := preload("res://autoload/EOSNet.gd")
 
 var current: Node = null
 var fade: ColorRect
@@ -14,6 +16,7 @@ var _route := {}
 var _pending_task := ""
 var _location_id := ""
 var _critic_rows: Array[Dictionary] = []
+var _remote_avatar = null
 
 
 func _ready() -> void:
@@ -21,7 +24,19 @@ func _ready() -> void:
 	_build_fade()
 	GameState.is_running = false
 	_build_fps_overlay()
+	# Кооператив: гость повторяет сцены хоста, оба рисуют силуэт напарника.
+	Coop.scene_from_host.connect(_on_remote_scene)
+	Coop.travel_requested.connect(_on_guest_travel_request)
+	Coop.peer_transform.connect(_on_peer_transform)
+	Coop.peer_state_changed.connect(_on_coop_peer_state)
+	EOSNet.peer_joined.connect(_on_coop_peer_joined)
 	var args := OS.get_cmdline_user_args()
+	if args.has("--eos-test"):
+		_run_eos_test()
+		return
+	if args.has("--coop-test"):
+		_run_coop_test()
+		return
 	if args.has("--test"):
 		_run_smoke_test()
 		return
@@ -73,6 +88,111 @@ func _ready() -> void:
 				_on_travel("sorting_hill", "")
 		return
 	goto_menu()
+
+
+## Живая проверка ключей EOS: инициализация платформы и анонимный вход.
+## Секреты в лог не попадают.
+func _run_eos_test() -> void:
+	var ok: bool = await EOSNet.ensure_ready()
+	if ok:
+		print("EOS TEST: PASS user=%s" % _mask_id(EOSNet.my_id))
+	else:
+		print("EOS TEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+	get_tree().quit(0 if ok else 1)
+
+
+func _mask_id(value: String) -> String:
+	if value.length() <= 8:
+		return "***"
+	return value.substr(0, 4) + "..." + value.substr(value.length() - 4)
+
+
+## Проверка транспорта кооператива без Epic-ключей: два EOSNet-узла на
+## loopback-ENet проходят рукопожатие и обмениваются сообщениями.
+func _run_coop_test() -> void:
+	var fails: Array[String] = []
+	var host = EOSNET_SCRIPT.new()
+	host.name = "CoopTestHost"
+	host.loopback = true
+	add_child(host)
+	var guest = EOSNET_SCRIPT.new()
+	guest.name = "CoopTestGuest"
+	guest.loopback = true
+	add_child(guest)
+	await get_tree().process_frame
+
+	var host_ok: bool = await host.host_session("Хозяин")
+	if not host_ok:
+		fails.append("host_session failed: " + str(host.last_error))
+	var guest_ok: bool = await guest.join_session(
+		"127.0.0.1:%d" % EOSNet.LOOPBACK_PORT, "Гость")
+	if not guest_ok:
+		fails.append("join_session failed: " + str(guest.last_error))
+
+	var wait := 0
+	while (host.state != EOSNet.S.CONNECTED or guest.state != EOSNet.S.CONNECTED) and wait < 120:
+		await get_tree().create_timer(0.05).timeout
+		wait += 1
+	if host.state != EOSNet.S.CONNECTED:
+		fails.append("host not connected (state=%d)" % int(host.state))
+	if guest.state != EOSNet.S.CONNECTED:
+		fails.append("guest not connected (state=%d)" % int(guest.state))
+	if guest.peer_name != "Хозяин":
+		fails.append("host name not delivered: '%s'" % guest.peer_name)
+	if host.peer_name != "Гость":
+		fails.append("guest name not delivered: '%s'" % host.peer_name)
+
+	var got := [false, false]
+	guest.message_received.connect(func(m):
+		if str(m.get("t", "")) == "ping":
+			got[0] = true)
+	host.message_received.connect(func(m):
+		if str(m.get("t", "")) == "pong":
+			got[1] = true)
+	host.send({"t": "ping", "n": 7})
+	guest.send({"t": "pong", "n": 9})
+	await get_tree().create_timer(0.35).timeout
+	if not got[0]:
+		fails.append("host->guest message lost")
+	if not got[1]:
+		fails.append("guest->host message lost")
+
+	# Силуэт напарника собирается и принимает сетевую цель.
+	var holder := Node3D.new()
+	add_child(holder)
+	var avatar = AVATAR.new()
+	holder.add_child(avatar)
+	avatar.snap_to(Vector3(1.0, 0.0, 2.0), 0.4)
+	avatar.set_target(Vector3(1.5, 0.0, 2.5), 0.8)
+	await get_tree().create_timer(0.2).timeout
+	if avatar.body == null:
+		fails.append("coop avatar body missing")
+	if avatar.global_position.distance_to(Vector3(1.5, 0.0, 2.5)) > 0.6:
+		fails.append("coop avatar did not follow target")
+	avatar.queue_free()
+	holder.queue_free()
+	await get_tree().process_frame
+
+	# Без ключей EOS обязан честно сказать «нет конфигурации», а не падать.
+	if not EOSNet.credentials_ok():
+		var eos_ready: bool = await EOSNet.ensure_ready()
+		if eos_ready:
+			fails.append("EOS initialized without credentials")
+		if EOSNet.state != EOSNet.S.NO_CREDS:
+			fails.append("EOS state without credentials is not NO_CREDS")
+
+	print("COOP TEST: host_state=%d guest_state=%d peer=%s" % [
+		int(host.state), int(guest.state), guest.peer_name])
+	print("COOP TEST: ", "PASS" if fails.is_empty() else "FAIL")
+	for f in fails:
+		print("  - ", f)
+	host.leave_session()
+	guest.leave_session()
+	await get_tree().create_timer(0.2).timeout
+	host.queue_free()
+	guest.queue_free()
+	await get_tree().process_frame
+	get_tree().quit(0 if fails.is_empty() else 1)
 
 
 func _run_smoke_test() -> void:
@@ -161,6 +281,10 @@ func _run_smoke_test() -> void:
 	var icon_path := str(ProjectSettings.get_setting("application/config/icon", ""))
 	if icon_path == "" or not FileAccess.file_exists(icon_path):
 		fails.append("app icon missing: " + icon_path)
+	# Файл ключей EOS должен попадать в PCK, иначе в собранной игре
+	# кооператив молча останется без конфигурации.
+	if not FileAccess.file_exists("res://data/eos_config.json"):
+		fails.append("eos_config.json missing from build")
 
 	print("SMOKE TEST: ", "PASS" if fails.is_empty() else "FAIL")
 	for f in fails:
@@ -195,6 +319,83 @@ func _run_settings_test() -> void:
 	if InputMap.action_get_events("fire").is_empty():
 		fails.append("fire has no events")
 
+	# Экран и разрешения: родное разрешение, список режимов, своё значение.
+	var native := Settings.screen_size()
+	var resolutions := Settings.available_resolutions()
+	if resolutions.is_empty():
+		fails.append("available_resolutions empty")
+	if not resolutions.has(native):
+		fails.append("native resolution missing from list")
+	for r in Settings.windows_display_modes():
+		if not resolutions.has(r):
+			fails.append("Windows mode missing from list: %s" % str(r))
+	if Settings.parse_resolution("1920x1080") != Vector2i(1920, 1080):
+		fails.append("parse_resolution x failed")
+	if Settings.parse_resolution("1920×1080") != Vector2i(1920, 1080):
+		fails.append("parse_resolution × failed")
+	if Settings.parse_resolution("не число") != Vector2i.ZERO:
+		fails.append("parse_resolution accepted garbage")
+	var clamped := Settings.set_resolution(Vector2i(1280, 720))
+	if clamped != Vector2i(1280, 720) \
+			or Settings.get_string("graphics", "resolution") != "1280x720":
+		fails.append("set_resolution failed: %s" % str(clamped))
+	if Settings.set_resolution(Vector2i(99999, 99999)) != Settings.MAX_RESOLUTION:
+		fails.append("set_resolution did not clamp to MAX_RESOLUTION")
+	# Эксклюзивный полный экран не должен обрезать режим до текущего рабочего
+	# стола: 1728×1080 — реальный режим монитора при рабочем столе 1440×1080.
+	if Settings.set_resolution(Vector2i(1728, 1080)) != Vector2i(1728, 1080):
+		fails.append("set_resolution rejected a larger monitor mode")
+	if Settings.clamp_resolution(Vector2i(1728, 1080), true) != Settings.screen_usable_size():
+		fails.append("windowed resolution is not clamped to usable desktop")
+	Settings.set_resolution(Vector2i(1280, 720))
+
+	# Шрифт должен быть MSDF: иначе при масштабе UI буквы мылятся.
+	var font := load("res://assets/fonts/Inter.ttf") as FontFile
+	if font == null:
+		fails.append("Inter font missing")
+	elif not font.multichannel_signed_distance_field:
+		fails.append("font MSDF disabled")
+	elif font.generate_mipmaps:
+		fails.append("font mipmaps enabled")
+
+	# Проект не должен снова включать мыльные настройки.
+	if not bool(ProjectSettings.get_setting("display/window/dpi/allow_hidpi", false)):
+		fails.append("HiDPI disabled in project")
+	if not bool(ProjectSettings.get_setting(
+			"gui/theme/default_font_multichannel_signed_distance_field", false)):
+		fails.append("project MSDF default disabled")
+	if not bool(ProjectSettings.get_setting(
+			"gui/fonts/dynamic_fonts/use_oversampling", false)):
+		fails.append("font oversampling disabled for canvas_items")
+
+	# Миграция старых профилей: FXAA/TAA -> MSAA 2x, чтобы текст был резким.
+	var aa_was := Settings.get_int("graphics", "antialiasing")
+	Settings._data["graphics"]["antialiasing"] = 4
+	Settings._migrate(2)
+	if Settings.get_int("graphics", "antialiasing") != 2:
+		fails.append("TAA migration did not switch to MSAA 2x")
+	Settings._data["graphics"]["antialiasing"] = 1
+	Settings._migrate(2)
+	if Settings.get_int("graphics", "antialiasing") != 2:
+		fails.append("FXAA migration did not switch to MSAA 2x")
+	Settings._data["graphics"]["antialiasing"] = aa_was
+
+	# Список режимов: без дублей, по убыванию ширины/высоты, в пределах монитора.
+	var seen_res := {}
+	var prev_w := 1 << 30
+	var prev_h := 1 << 30
+	for r in resolutions:
+		var key := Settings.resolution_key(r)
+		if seen_res.has(key):
+			fails.append("duplicate resolution: " + key)
+		seen_res[key] = true
+		if r.x > prev_w or (r.x == prev_w and r.y > prev_h):
+			fails.append("resolution list not sorted: " + key)
+		prev_w = r.x
+		prev_h = r.y
+	if Settings.screen_info_text().is_empty():
+		fails.append("screen info text empty")
+
 	# Значение сохраняется и перечитывается с диска
 	Settings.set_value("graphics", "fps_limit", 120)
 	Settings.set_value("audio", "master", 0.55)
@@ -210,6 +411,8 @@ func _run_settings_test() -> void:
 		fails.append("master volume not persisted: %.3f" % Settings.get_float("audio", "master"))
 	if Settings.get_int("accessibility", "colorblind") != 2:
 		fails.append("colorblind not persisted: %d" % Settings.get_int("accessibility", "colorblind"))
+	if Settings.get_string("graphics", "resolution") != "1280x720":
+		fails.append("resolution not persisted: " + Settings.get_string("graphics", "resolution"))
 
 	# Громкость реально доходит до шины
 	Settings.apply_all()
@@ -247,6 +450,12 @@ func _run_settings_test() -> void:
 		fails.append("reset bindings wrong: " + Settings.binding_text("jump"))
 	if Settings.get_int("graphics", "fps_limit") != 0:
 		fails.append("reset graphics wrong")
+	if Settings.get_int("graphics", "antialiasing") != 2:
+		fails.append("default antialiasing is not MSAA 2x: %d" %
+			Settings.get_int("graphics", "antialiasing"))
+	if Settings.get_int("graphics", "window_mode") != 2:
+		fails.append("default window mode is not borderless: %d" %
+			Settings.get_int("graphics", "window_mode"))
 	if not Settings.autosave_enabled() or not Settings.hints_enabled():
 		fails.append("reset gameplay wrong")
 
@@ -265,6 +474,10 @@ func _run_settings_test() -> void:
 		for t in ["ГРАФИКА", "ЗВУК", "УПРАВЛЕНИЕ", "ГЕЙМПЛЕЙ", "ДОСТУПНОСТЬ"]:
 			if not titles.has(t):
 				fails.append("settings tab missing: " + t)
+	if menu._resolution_option == null or menu._resolution_option.item_count == 0:
+		fails.append("settings resolution list missing")
+	if menu._custom_resolution == null:
+		fails.append("settings custom resolution field missing")
 	menu.queue_free()
 	await get_tree().process_frame
 
@@ -782,11 +995,25 @@ func _run_shots() -> void:
 	if dir == "":
 		dir = ProjectSettings.globalize_path("user://shots")
 	DirAccess.make_dir_recursive_absolute(dir)
+	# Визуальный критик сравнивает кадры между сборками, поэтому снимаем
+	# их в одинаковом окне, а не в полноэкранном режиме из настроек.
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1600, 900))
+		DisplayServer.window_set_position(Vector2i(0, 0))
 	GameState.start_new_game()
 
 	goto_menu()
 	await get_tree().create_timer(0.9).timeout
 	await _shot(dir, "01_menu")
+
+	if current != null and current.has_method("_open_coop"):
+		current.call("_open_coop")
+		await get_tree().create_timer(0.45).timeout
+		await _shot(dir, "01b_coop")
+		if current.has_method("_close_coop"):
+			current.call("_close_coop")
+		await get_tree().create_timer(0.2).timeout
 
 	if current != null and current.has_method("_open_settings"):
 		current.call("_open_settings")
@@ -1261,6 +1488,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _switch(scene: PackedScene) -> Node:
+	_clear_remote_avatar()
 	if current:
 		current.queue_free()
 		current = null
@@ -1280,15 +1508,27 @@ func goto_menu() -> void:
 	m.new_game_requested.connect(_on_new_game)
 	m.continue_requested.connect(_on_continue)
 	m.quit_requested.connect(_on_quit)
+	Coop.bind_player(null)
+	_broadcast_scene("menu", {}, false)
 
 
 func _on_new_game() -> void:
-	GameState.start_new_game()
+	if Coop.is_client():
+		# Смену задаёт хозяин: гость получит его бункер и снимок мира.
+		return
+	if Coop.is_host():
+		Coop.start_new_game_together()
+	else:
+		GameState.start_new_game()
 	goto_bunker()
 
 
 func _on_continue() -> void:
+	if Coop.is_client():
+		return
 	if SaveSystem.load_game():
+		if Coop.is_host():
+			Coop.send_state()
 		goto_bunker()
 
 
@@ -1302,9 +1542,19 @@ func goto_bunker() -> void:
 	var b := _switch(BUNKER)
 	b.travel_requested.connect(_on_travel)
 	b.exit_requested.connect(goto_menu)
+	Coop.bind_player(b.get("player") as Node3D)
+	_broadcast_scene("bunker", {})
 
 
 func _on_travel(location_id: String, task_id: String) -> void:
+	# Гость не строит сцену сам: он просит хозяина, а сцену получит пакетом.
+	if Coop.is_client():
+		Coop.request_travel(location_id, task_id)
+		return
+	_travel_host(location_id, task_id)
+
+
+func _travel_host(location_id: String, task_id: String) -> void:
 	_location_id = location_id
 	_route = DataDB.LOCATIONS.get(location_id, {})
 	_pending_task = task_id
@@ -1312,18 +1562,138 @@ func _on_travel(location_id: String, task_id: String) -> void:
 	t.setup(_route, _pending_task)
 	t.arrived.connect(_on_arrived)
 	t.cancelled.connect(goto_bunker)
+	Coop.bind_player(null)
+	_broadcast_scene("transit", {"loc": location_id, "task": task_id})
 
 
 func _on_arrived() -> void:
 	# Прибытие = вылазка. Игрок выходит из состава и работает в мире.
+	# Гость ждёт «expedition» от хоста: его локальный таймер не решает.
+	if Coop.is_client():
+		return
 	var e := _switch(EXPEDITION)
 	e.setup(_location_id, _route, _pending_task)
 	e.finished.connect(_on_expedition_finished)
+	Coop.bind_player(e.player)
+	_broadcast_scene("expedition", {
+		"loc": _location_id,
+		"task": _pending_task,
+	})
 
 
 func _on_expedition_finished(success: bool, loot: Dictionary, reason: String) -> void:
+	# Результат вылазки считает только хост, иначе у гостя разъедется мир.
+	# Гость, который погиб или эвакуировался, выходит из сеанса: хост
+	# продолжает свою вылазку, а не тащит рассинхрон дальше.
+	if Coop.is_client():
+		Coop.end_session("Напарник завершил вылазку.")
+		goto_menu()
+		return
 	var objective_met := GameState.is_objective_met(_pending_task, loot)
 	GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met)
 	_pending_task = ""
 	_location_id = ""
 	goto_bunker()
+
+
+# ---------------------------------------------------------------------------
+# Кооператив: сцены и силуэт напарника
+# ---------------------------------------------------------------------------
+func _broadcast_scene(scene_name: String, payload: Dictionary, with_state := true) -> void:
+	if not Coop.is_host() or not EOSNet.is_session_connected():
+		return
+	Coop.send_scene(scene_name, payload)
+	if with_state:
+		Coop.send_state()
+
+
+func _send_current_scene() -> void:
+	if not Coop.is_host() or current == null:
+		return
+	var path := current.scene_file_path
+	if path.find("Bunker") >= 0:
+		_broadcast_scene("bunker", {})
+	elif path.find("TrainTransit") >= 0:
+		_broadcast_scene("transit", {"loc": _location_id, "task": _pending_task})
+	elif path.find("Expedition") >= 0:
+		_broadcast_scene("expedition", {"loc": _location_id, "task": _pending_task})
+	elif path.find("MainMenu") >= 0:
+		_broadcast_scene("menu", {}, false)
+
+
+func _on_coop_peer_joined(_name: String) -> void:
+	# EOSNet уже перевёл сеанс в CONNECTED, но сцена могла быть построена
+	# до рукопожатия. Отдаём гостю актуальную сцену и снимок мира.
+	if Coop.is_host():
+		_send_current_scene.call_deferred()
+
+
+func _on_guest_travel_request(location_id: String, task_id: String) -> void:
+	if Coop.is_host():
+		_travel_host(location_id, task_id)
+
+
+func _on_coop_peer_state() -> void:
+	if not EOSNet.is_session_connected():
+		_clear_remote_avatar()
+
+
+func _on_remote_scene(scene_name: String, payload: Variant) -> void:
+	if not Coop.is_client():
+		return
+	var d: Dictionary = payload if typeof(payload) == TYPE_DICTIONARY else {}
+	match scene_name:
+		"menu":
+			goto_menu()
+		"bunker":
+			goto_bunker()
+		"transit":
+			_apply_transit(d)
+		"expedition":
+			_apply_expedition(d)
+
+
+func _apply_transit(d: Dictionary) -> void:
+	_location_id = str(d.get("loc", "depot_yard"))
+	_route = DataDB.LOCATIONS.get(_location_id, {})
+	_pending_task = str(d.get("task", ""))
+	var t := _switch(TRANSIT)
+	t.setup(_route, _pending_task)
+	t.arrived.connect(_on_arrived)
+	t.cancelled.connect(goto_bunker)
+	Coop.bind_player(null)
+
+
+func _apply_expedition(d: Dictionary) -> void:
+	_location_id = str(d.get("loc", "depot_yard"))
+	_route = DataDB.LOCATIONS.get(_location_id, {})
+	_pending_task = str(d.get("task", ""))
+	var e := _switch(EXPEDITION)
+	e.setup(_location_id, _route, _pending_task)
+	e.finished.connect(_on_expedition_finished)
+	Coop.bind_player(e.player)
+
+
+func _on_peer_transform(pos: Vector3, yaw: float) -> void:
+	if not EOSNet.is_session_connected() or not _is_world_scene():
+		return
+	if _remote_avatar == null or not is_instance_valid(_remote_avatar):
+		_remote_avatar = AVATAR.new()
+		_remote_avatar.set_partner_name(EOSNet.peer_name)
+		current.add_child(_remote_avatar)
+		_remote_avatar.snap_to(pos, yaw)
+	else:
+		_remote_avatar.set_target(pos, yaw)
+
+
+func _is_world_scene() -> bool:
+	if current == null:
+		return false
+	var path := current.scene_file_path
+	return path.find("Bunker") >= 0 or path.find("Expedition") >= 0
+
+
+func _clear_remote_avatar() -> void:
+	if _remote_avatar != null and is_instance_valid(_remote_avatar):
+		_remote_avatar.queue_free()
+	_remote_avatar = null

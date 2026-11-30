@@ -29,7 +29,7 @@ var version_file := ""
 var launcher_exe := "StationZeroLauncher.exe"
 var repo := ""
 var repo_api := ""
-var current_version := "0.1.3"
+var current_version := "0.1.6"
 var latest_version := ""
 var manifest_asset := "manifest.json"
 var auto_play_after_update := true
@@ -80,6 +80,9 @@ func _ready() -> void:
 	current_version = _read_version()
 	_load_config()
 	_build_ui()
+	# Играть можно сразу, не дожидаясь ответа GitHub: проверка обновлений
+	# идёт фоном и не должна превращать лаунчер в «подождите».
+	_set_play_ready(true)
 
 	http = HTTPRequest.new()
 	http.timeout = 20.0
@@ -95,6 +98,18 @@ func _ready() -> void:
 	# Автономная проверка системы обновлений без сети и без правок игры.
 	if OS.get_cmdline_user_args().has("--update-selftest"):
 		await _update_selftest()
+		return
+
+	# Кадр лаунчера для визуальной проверки вёрстки без ручного скриншота.
+	if OS.get_cmdline_user_args().has("--shot"):
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var path := OS.get_environment("SZ_LAUNCHER_SHOT")
+		if path == "":
+			path = ProjectSettings.globalize_path("user://launcher_shot.png")
+		get_viewport().get_texture().get_image().save_png(path)
+		print("LAUNCHER SHOT: %s" % path)
+		get_tree().quit(0)
 		return
 
 	await get_tree().create_timer(0.35).timeout
@@ -145,7 +160,7 @@ func _read_version() -> String:
 		var f := FileAccess.open(version_file, FileAccess.READ)
 		if f:
 			return f.get_as_text().strip_edges().trim_prefix("v").trim_prefix("V")
-	return "0.1.3"
+	return "0.1.6"
 
 
 func _write_version(v: String) -> bool:
@@ -168,8 +183,8 @@ func _build_ui() -> void:
 	add_child(bg)
 
 	var art := TextureRect.new()
-	if ResourceLoader.exists("res://bg_bunker.jpg"):
-		art.texture = load("res://bg_bunker.jpg")
+	if ResourceLoader.exists("res://assets/bg_bunker.jpg"):
+		art.texture = load("res://assets/bg_bunker.jpg")
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -236,11 +251,9 @@ func _build_ui() -> void:
 	version_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	vrow.add_child(version_label)
 	vrow.add_child(_spacer_h())
-	check_button = _button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ", false, 28)
-	check_button.custom_minimum_size = Vector2(196, 28)
-	check_button.add_theme_font_size_override("font_size", 10)
-	check_button.pressed.connect(_check_updates)
-	vrow.add_child(check_button)
+	var net := _label("ОБНОВЛЕНИЯ · GITHUB RELEASES", 10, DIM)
+	net.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	vrow.add_child(net)
 	root.add_child(vrow)
 
 	root.add_child(_space(16))
@@ -261,20 +274,33 @@ func _build_ui() -> void:
 
 	root.add_child(_spacer())
 
+	# Одна группа действий справа внизу: второстепенное — слева от главного.
+	# Так «Играть» всегда на одном месте, а кнопки не разъезжаются по краям.
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 10)
+	buttons.alignment = BoxContainer.ALIGNMENT_END
 	root.add_child(buttons)
 
+	buttons.add_child(_spacer_h())
+
+	check_button = _button("ПРОВЕРИТЬ ОБНОВЛЕНИЯ", false, 40)
+	check_button.custom_minimum_size = Vector2(214, 40)
+	check_button.add_theme_font_size_override("font_size", 11)
+	check_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	check_button.pressed.connect(_check_updates)
+	buttons.add_child(check_button)
+
 	update_button = _button("ОБНОВИТЬ", true, 46)
-	update_button.custom_minimum_size = Vector2(190, 46)
+	update_button.custom_minimum_size = Vector2(176, 46)
+	update_button.add_theme_font_size_override("font_size", 14)
+	update_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	update_button.visible = false
 	update_button.pressed.connect(_start_update)
 	buttons.add_child(update_button)
 
-	buttons.add_child(_spacer_h())
-
 	play_button = _button("ИГРАТЬ", true, 54)
-	play_button.custom_minimum_size = Vector2(250, 54)
+	play_button.custom_minimum_size = Vector2(238, 54)
+	play_button.add_theme_font_size_override("font_size", 18)
 	play_button.pressed.connect(_play)
 	play_button.disabled = true
 	buttons.add_child(play_button)
@@ -287,7 +313,7 @@ func _build_ui() -> void:
 	footer.add_child(_label("·", 10, Color("#3a3d38")))
 	footer.add_child(_label("СОХРАНЕНИЯ В ПАПКЕ ПОЛЬЗОВАТЕЛЯ", 10, DIM))
 	footer.add_child(_spacer_h())
-	footer.add_child(_label("ESC — ВЫХОД", 10, DIM))
+	footer.add_child(_label("ENTER — ИГРАТЬ   ·   ESC — ВЫХОД", 10, DIM))
 	root.add_child(footer)
 
 
@@ -304,7 +330,10 @@ func _play() -> void:
 
 
 func _set_play_ready(ready: bool) -> void:
-	play_button.disabled = not ready or updating
+	# Проверка обновлений не должна блокировать запуск: офлайн-игрок имеет
+	# право играть сразу. Кнопка гаснет только на время установки или если
+	# рядом действительно нет StationZero.exe.
+	play_button.disabled = updating or not ready or not FileAccess.file_exists(game_exe)
 
 
 func _set_checking(value: bool) -> void:
@@ -328,7 +357,6 @@ func _check_updates() -> void:
 		_set_play_ready(true)
 		return
 	_set_checking(true)
-	_set_play_ready(false)
 	progress.visible = false
 	progress_label.visible = false
 	update_button.visible = false
@@ -885,9 +913,15 @@ func _fmt_time(sec: float) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	if event.keycode == KEY_ESCAPE:
 		if not updating:
 			get_tree().quit()
+	elif event.keycode == KEY_ENTER or event.keycode == KEY_KP_ENTER:
+		if play_button != null and not play_button.disabled:
+			_play()
+			get_viewport().set_input_as_handled()
 
 
 # ---------------------------------------------------------------------------

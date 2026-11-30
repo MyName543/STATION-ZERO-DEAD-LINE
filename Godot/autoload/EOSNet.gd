@@ -1,0 +1,575 @@
+extends Node
+## EOSNet — транспорт кооператива на Epic Online Services.
+## Плагин EOSG даёт лобби EOS с подключением по коду (join-by-ID) и
+## RTC data channel внутри комнаты — это и есть канал данных игры.
+## Игрокам не нужен Epic Games Launcher: вход анонимный (Device ID).
+##
+## Ключи продукта Epic берутся из data/eos_config.json (в сборке) и
+## user://eos_config.json (локальное переопределение). Без них EOS не
+## инициализируется — это требование Epic, а не костыль.
+##
+## Для отладки и headless-тестов есть loopback-режим: тот же API сообщений,
+## но канал — ENet на 127.0.0.1. Игрокам он не доступен, только тестам.
+
+signal session_state_changed
+signal code_generated(code: String)
+signal join_result(ok: bool, reason: String)
+signal peer_joined(peer_name: String)
+signal peer_left(reason: String)
+signal message_received(msg: Dictionary)
+signal net_log(text: String)
+
+enum S { OFF, NO_CREDS, INITIALIZING, LOGGING_IN, READY, HOSTING, JOINING, CONNECTED, ERROR }
+
+const CONFIG_RES := "res://data/eos_config.json"
+const CONFIG_USER := "user://eos_config.json"
+const BUCKET := "station-zero-coop"
+## EOS.RTCData.MAX_PACKET_SIZE_BYTES = 1170. Заголовок куска занимает 13 байт,
+## поэтому полезные данные держим заметно ниже лимита.
+const RTC_CHUNK := 1000
+const LOOPBACK_PORT := 31255
+const HANDSHAKE_RETRY := 0.7
+
+var state: S = S.OFF
+var loopback := false
+var my_id := ""
+var peer_id := ""
+var my_name := "Начальник"
+var peer_name := ""
+var lobby_code := ""
+var last_error := ""
+
+var _creds := {}
+var _lobby: HLobby
+var _enet: ENetConnection
+var _enet_peer: ENetPacketPeer
+var _chunks := {}          # id -> {total, parts, got}
+var _handshake_cd := 0.0
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	configure()
+
+
+# ---------------------------------------------------------------------------
+# Ключи продукта
+# ---------------------------------------------------------------------------
+## Читает ключи продукта. user://eos_config.json перекрывает data/.
+## Формат: product_name, product_version, product_id, sandbox_id,
+## deployment_id, client_id, client_secret, encryption_key (необязательно).
+func configure() -> void:
+	_creds = {}
+	# В редакторе/экспорте res://data/eos_config.json читается как файл.
+	var path := CONFIG_RES
+	if not FileAccess.file_exists(path):
+		path = ProjectSettings.globalize_path("res://data/eos_config.json")
+	if FileAccess.file_exists(path):
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f:
+			var data = JSON.parse_string(f.get_as_text())
+			if typeof(data) == TYPE_DICTIONARY:
+				_creds = data
+	if FileAccess.file_exists(CONFIG_USER):
+		var f2 := FileAccess.open(CONFIG_USER, FileAccess.READ)
+		if f2:
+			var data2 = JSON.parse_string(f2.get_as_text())
+			if typeof(data2) == TYPE_DICTIONARY:
+				for k in data2:
+					_creds[k] = data2[k]
+
+
+func credentials_ok() -> bool:
+	# client_secret нужен не всем клиентам Epic: для public client его может
+	# не быть. Пустое значение не блокирует запуск, а EOS сам скажет, если
+	# политика клиента его требует.
+	return missing_credentials().is_empty()
+
+
+## Каких полей не хватает. UI показывает их списком, а не «что-то не так».
+func missing_credentials() -> Array[String]:
+	var out: Array[String] = []
+	for k in ["product_id", "sandbox_id", "deployment_id", "client_id"]:
+		if str(_creds.get(k, "")).strip_edges() == "":
+			out.append(k)
+	return out
+
+
+func credentials_file_hint() -> String:
+	return OS.get_user_data_dir().path_join("eos_config.json")
+
+
+## Текущие ключи для формы настройки. Копия, чтобы UI не мог испортить кэш.
+func config_values() -> Dictionary:
+	return _creds.duplicate(true)
+
+
+## Сохраняет ключи в user://eos_config.json и сразу перечитывает их.
+## Секрет не логируется и не уходит в сеть до запуска EOS.
+func save_user_config(values: Dictionary) -> bool:
+	var out: Dictionary = _creds.duplicate(true)
+	out.erase("_comment")
+	for k in ["product_id", "sandbox_id", "deployment_id", "client_id",
+			"client_secret", "encryption_key"]:
+		out[k] = str(values.get(k, out.get(k, ""))).strip_edges()
+	out["product_name"] = str(values.get("product_name",
+		out.get("product_name", "STATION ZERO: DEAD LINE")))
+	out["product_version"] = str(values.get("product_version",
+		out.get("product_version", "0.1.7")))
+	var f := FileAccess.open(CONFIG_USER, FileAccess.WRITE)
+	if f == null:
+		last_error = "Не удалось записать %s. Проверьте права на папку." % credentials_file_hint()
+		return false
+	f.store_string(JSON.stringify(out, "\t"))
+	f.close()
+	configure()
+	last_error = ""
+	if state != S.CONNECTED and state != S.HOSTING and state != S.JOINING:
+		state = S.OFF
+	session_state_changed.emit()
+	return true
+
+
+# ---------------------------------------------------------------------------
+# Состояние
+# ---------------------------------------------------------------------------
+func is_session_connected() -> bool:
+	return state == S.CONNECTED
+
+
+func is_hosting() -> bool:
+	return loopback or (is_session_connected() and _lobby != null and _lobby.is_owner())
+
+
+## Проходит инициализацию EOS и анонимный вход. Возвращает true, когда
+## транспорт готов создавать/подключаться к сеансам.
+func ensure_ready() -> bool:
+	if loopback:
+		if state == S.OFF:
+			state = S.READY
+			session_state_changed.emit()
+		return true
+	if state == S.READY or state == S.HOSTING or state == S.JOINING or state == S.CONNECTED:
+		return true
+	if not credentials_ok():
+		state = S.NO_CREDS
+		session_state_changed.emit()
+		_log("Ключи EOS не настроены. Положите файл: " + credentials_file_hint())
+		return false
+	if state == S.INITIALIZING or state == S.LOGGING_IN:
+		return false
+
+	state = S.INITIALIZING
+	session_state_changed.emit()
+	_log("Инициализация Epic Online Services...")
+
+	var creds := HCredentials.new()
+	creds.product_name = str(_creds.get("product_name", "STATION ZERO"))
+	creds.product_version = str(_creds.get("product_version", "0.1.7"))
+	creds.product_id = str(_creds.get("product_id", ""))
+	creds.sandbox_id = str(_creds.get("sandbox_id", ""))
+	creds.deployment_id = str(_creds.get("deployment_id", ""))
+	creds.client_id = str(_creds.get("client_id", ""))
+	creds.client_secret = str(_creds.get("client_secret", ""))
+	creds.encryption_key = str(_creds.get("encryption_key", ""))
+
+	var setup_ok := await HPlatform.setup_eos_async(creds)
+	if not setup_ok:
+		state = S.ERROR
+		last_error = "EOS: не удалось инициализировать платформу. Проверьте ключи продукта."
+		session_state_changed.emit()
+		_log(last_error)
+		return false
+
+	state = S.LOGGING_IN
+	session_state_changed.emit()
+	_log("Вход в Epic Online Services (анонимный Device ID)...")
+	var login_ok := await HAuth.login_anonymous_async(my_name)
+	if not login_ok:
+		state = S.ERROR
+		last_error = "EOS: вход не выполнен. Проверьте интернет и политику клиента в Epic Dev Portal."
+		session_state_changed.emit()
+		_log(last_error)
+		return false
+
+	my_id = HAuth.product_user_id
+	state = S.READY
+	session_state_changed.emit()
+	_log("EOS готов. Ваш ID: %s" % my_id)
+	return true
+
+
+# ---------------------------------------------------------------------------
+# Сеанс
+# ---------------------------------------------------------------------------
+## Хост: создаёт лобби EOS (или слушает ENet в loopback) и показывает код.
+func host_session(display_name: String) -> bool:
+	my_name = display_name
+	if not await ensure_ready():
+		return false
+	_reset_session()
+	if loopback:
+		_enet = ENetConnection.new()
+		var err := _enet.create_host_bound("*", LOOPBACK_PORT, 2)
+		if err != OK:
+			last_error = "Не удалось открыть локальный порт %d." % LOOPBACK_PORT
+			state = S.ERROR
+			session_state_changed.emit()
+			return false
+		my_id = "host"
+		lobby_code = "127.0.0.1:%d" % LOOPBACK_PORT
+		state = S.HOSTING
+		code_generated.emit(lobby_code)
+		_log("Локальный сеанс: %s" % lobby_code)
+		return true
+
+	var opts := EOS.Lobby.CreateLobbyOptions.new()
+	opts.bucket_id = BUCKET
+	opts.max_lobby_members = 2
+	opts.enable_rtc_room = true
+	opts.enable_join_by_id = true
+	opts.allow_invites = false
+	# Join-by-ID — единственный способ войти по коду. InviteOnly оставлял
+	# друга за дверью, если он не получил нативное приглашение.
+	opts.permission_level = EOS.Lobby.LobbyPermissionLevel.PublicAdvertised
+	opts.presence_enabled = false
+	# Без этого флага в RTC-комнате не поднимается data channel, и лобби
+	# синхронизирует только состав, но не сообщения игры.
+	opts.local_rtc_options = HLobbies.local_rtc_options
+	var lobby := await HLobbies.create_lobby_async(opts)
+	if lobby == null or not lobby.is_valid():
+		last_error = "EOS: не удалось создать лобби. Проверьте интернет и настройки продукта."
+		state = S.ERROR
+		session_state_changed.emit()
+		_log(last_error)
+		return false
+	_lobby = lobby
+	_lobby.rtc_data_received.connect(_on_rtc_data)
+	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
+	_lobby.lobby_updated.connect(_on_lobby_updated)
+	my_id = HAuth.product_user_id
+	lobby_code = lobby.lobby_id
+	state = S.HOSTING
+	code_generated.emit(lobby_code)
+	_log("Сеанс создан. Код: %s" % lobby_code)
+	if not await _await_rtc_room():
+		_log("RTC-комната ещё не готова. Ждём напарника и повторим обмен.")
+	return true
+
+
+## Гость: подключается по коду сеанса.
+func join_session(code: String, display_name: String) -> bool:
+	my_name = display_name
+	var clean := code.strip_edges()
+	if clean == "":
+		join_result.emit(false, "Введите код сеанса.")
+		return false
+	if not await ensure_ready():
+		join_result.emit(false, last_error)
+		return false
+	_reset_session()
+
+	if loopback or clean.begins_with("127.0.0.1"):
+		var port := LOOPBACK_PORT
+		if clean.contains(":"):
+			port = clean.get_slice(":", 1).to_int()
+			if port <= 0:
+				port = LOOPBACK_PORT
+		_enet = ENetConnection.new()
+		_enet.create_host()
+		if my_id == "":
+			my_id = "guest"
+		_enet_peer = _enet.connect_to_host("127.0.0.1", port, 1)
+		if _enet_peer == null:
+			join_result.emit(false, "Не удалось подключиться к %s." % clean)
+			return false
+		state = S.JOINING
+		_handshake_cd = 0.0
+		session_state_changed.emit()
+		_log("Подключение к %s..." % clean)
+		return true
+
+	var lobby := await HLobbies.join_by_id_async(clean)
+	if lobby == null or not lobby.is_valid():
+		join_result.emit(false, "EOS: лобби не найдено. Проверьте код и что хост запустил сеанс.")
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
+	_lobby = lobby
+	_lobby.rtc_data_received.connect(_on_rtc_data)
+	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
+	_lobby.lobby_updated.connect(_on_lobby_updated)
+	my_id = HAuth.product_user_id
+	lobby_code = clean
+	state = S.JOINING
+	session_state_changed.emit()
+	_log("Подключено к лобби. Ждём RTC-канал и знакомимся...")
+	await _await_rtc_room()
+	_handshake_cd = 0.0
+	return true
+
+
+## RTC-комната поднимается асинхронно уже после создания/входа в лобби.
+## Пока data channel не готов, hello уйдёт в пустоту — поэтому ждём.
+func _await_rtc_room(timeout := 6.0) -> bool:
+	if loopback:
+		return true
+	if _lobby == null or not _lobby.is_valid():
+		return false
+	var left := timeout
+	while left > 0.0:
+		if _lobby.rtc_room_connected:
+			return true
+		await get_tree().create_timer(0.1).timeout
+		left -= 0.1
+	return false
+
+
+func _send_hello() -> void:
+	send({"t": "hello", "name": my_name, "id": my_id})
+
+
+func leave_session(reason := "") -> void:
+	if state == S.OFF:
+		return
+	var was_connected := is_session_connected()
+	if was_connected and not loopback:
+		send({"t": "bye", "reason": reason})
+	_reset_session()
+	state = S.OFF
+	session_state_changed.emit()
+	if was_connected:
+		peer_left.emit(reason)
+
+
+func _reset_session() -> void:
+	_chunks.clear()
+	peer_name = ""
+	peer_id = ""
+	lobby_code = ""
+	_enet_peer = null
+	if _enet != null:
+		_enet = null
+	if _lobby != null:
+		if _lobby.rtc_data_received.is_connected(_on_rtc_data):
+			_lobby.rtc_data_received.disconnect(_on_rtc_data)
+		if _lobby.kicked_from_lobby.is_connected(_on_lobby_kicked):
+			_lobby.kicked_from_lobby.disconnect(_on_lobby_kicked)
+		if _lobby.lobby_updated.is_connected(_on_lobby_updated):
+			_lobby.lobby_updated.disconnect(_on_lobby_updated)
+		if _lobby.is_valid():
+			if _lobby.is_owner():
+				var opts := EOS.Lobby.DestroyLobbyOptions.new()
+				opts.lobby_id = _lobby.lobby_id
+				EOS.Lobby.LobbyInterface.destroy_lobby(opts)
+			else:
+				# Гость обязан выйти из лобби, иначе в комнате остаётся
+				# призрак и повторный вход может не пустить.
+				_lobby.leave_async()
+		_lobby = null
+
+
+# ---------------------------------------------------------------------------
+# Отправка
+# ---------------------------------------------------------------------------
+## Один словарь-сообщение. Канал гарантирует доставку (надёжный/RTC reliable).
+func send(msg: Dictionary) -> void:
+	if not is_session_connected() and state != S.HOSTING and state != S.JOINING:
+		return
+	var bytes := JSON.stringify(msg).to_utf8_buffer()
+	_send_raw(bytes)
+
+
+func _send_raw(bytes: PackedByteArray) -> void:
+	if loopback or _lobby == null:
+		if _enet_peer != null:
+			# В Godot 4 ENetPacketPeer.put_packet принимает только пакет:
+			# канал и надёжность задаются самим peer/соединением.
+			_enet_peer.put_packet(bytes)
+		return
+	if bytes.size() <= RTC_CHUNK:
+		_rtc_send(bytes)
+		return
+	# Куски для больших сообщений: [byte 1][u32 id][u32 part][u32 total][data]
+	var id := randi()
+	var total := ceili(bytes.size() / float(RTC_CHUNK))
+	for i in total:
+		var buf := StreamPeerBuffer.new()
+		buf.put_u8(1)
+		buf.put_u32(id)
+		buf.put_u32(i)
+		buf.put_u32(total)
+		buf.put_data(bytes.slice(i * RTC_CHUNK, mini(bytes.size(), (i + 1) * RTC_CHUNK)))
+		_rtc_send(buf.data_array)
+
+
+func _rtc_send(bytes: PackedByteArray) -> void:
+	if _lobby != null and _lobby.is_valid():
+		if not _lobby.rtc_send_data_raw(bytes):
+			_log("RTC: пакет не ушёл (комната не готова).")
+
+
+# ---------------------------------------------------------------------------
+# Приём
+# ---------------------------------------------------------------------------
+func _on_rtc_data(data: Variant) -> void:
+	var bytes := PackedByteArray()
+	if typeof(data) == TYPE_PACKED_BYTE_ARRAY:
+		bytes = data
+	elif typeof(data) == TYPE_DICTIONARY and data.has("data"):
+		var d = data["data"]
+		if typeof(d) == TYPE_PACKED_BYTE_ARRAY:
+			bytes = d
+	if bytes.is_empty():
+		return
+	if bytes[0] == 1:
+		_handle_chunk(bytes)
+	else:
+		_deliver(bytes)
+
+
+func _handle_chunk(bytes: PackedByteArray) -> void:
+	if bytes.size() <= 13:
+		return
+	var buf := StreamPeerBuffer.new()
+	buf.data_array = bytes
+	buf.seek(1)
+	var id := buf.get_u32()
+	var part := buf.get_u32()
+	var total := buf.get_u32()
+	if total <= 0 or total > 4096 or part >= total:
+		return
+	var payload: PackedByteArray = buf.get_buffer(bytes.size() - 13)
+	if not _chunks.has(id):
+		_chunks[id] = {"total": total, "parts": {}, "got": 0, "t": Time.get_ticks_msec()}
+	var c: Dictionary = _chunks[id]
+	if typeof(c["parts"]) != TYPE_DICTIONARY:
+		return
+	if not (c["parts"] as Dictionary).has(part):
+		(c["parts"] as Dictionary)[part] = payload
+		c["got"] = int(c["got"]) + 1
+	if int(c["got"]) >= int(c["total"]):
+		var full := PackedByteArray()
+		for i in int(c["total"]):
+			full.append_array((c["parts"] as Dictionary)[i])
+		_chunks.erase(id)
+		_deliver(full)
+
+
+func _deliver(bytes: PackedByteArray) -> void:
+	var text := bytes.get_string_from_utf8()
+	var msg = JSON.parse_string(text)
+	if typeof(msg) != TYPE_DICTIONARY:
+		return
+	_route(msg)
+
+
+func _route(msg: Dictionary) -> void:
+	match str(msg.get("t", "")):
+		"hello":
+			# Гость представился. Хост отвечает и открывает сеанс.
+			peer_id = str(msg.get("id", ""))
+			peer_name = str(msg.get("name", "Напарник"))
+			if state == S.HOSTING:
+				state = S.CONNECTED
+				send({"t": "welcome", "name": my_name})
+				session_state_changed.emit()
+				peer_joined.emit(peer_name)
+			elif state == S.CONNECTED:
+				# Повторный hello: первый welcome мог потеряться в RTC.
+				send({"t": "welcome", "name": my_name})
+			join_result.emit(true, "")
+		"welcome":
+			peer_name = str(msg.get("name", "Хозяин"))
+			if state == S.JOINING or state == S.HOSTING:
+				state = S.CONNECTED
+				session_state_changed.emit()
+				peer_joined.emit(peer_name)
+		"bye":
+			var why := str(msg.get("reason", "Напарник покинул сеанс."))
+			var was := is_session_connected()
+			_reset_session()
+			state = S.OFF
+			session_state_changed.emit()
+			if was:
+				peer_left.emit(why)
+		_:
+			message_received.emit(msg)
+
+
+# ---------------------------------------------------------------------------
+# Loopback ENet (только тесты)
+# ---------------------------------------------------------------------------
+func _process(delta: float) -> void:
+	# Пока гость не получил welcome, повторяем hello: первый пакет мог уйти
+	# раньше, чем RTC-комната успела открыться.
+	if state == S.JOINING:
+		_handshake_cd -= delta
+		if _handshake_cd <= 0.0:
+			_handshake_cd = HANDSHAKE_RETRY
+			var rtc_ready := loopback or (_lobby != null and _lobby.rtc_room_connected)
+			if rtc_ready:
+				_send_hello()
+	if _enet == null:
+		return
+	var host := _enet
+	# В Godot 4 service() отдаёт ОДНО событие из четырёх полей, а не список.
+	# Выгребаем очередь до EVENT_NONE.
+	for _i in 64:
+		var ev: Array = host.service(0)
+		if ev.is_empty():
+			break
+		var kind: int = int(ev[0])
+		if kind == ENetConnection.EVENT_NONE:
+			break
+		match kind:
+			ENetConnection.EVENT_CONNECT:
+				_enet_peer = ev[1]
+				if state == S.JOINING:
+					if my_id == "":
+						my_id = "guest"
+					_send_hello()
+			ENetConnection.EVENT_DISCONNECT:
+				var why := "Напарник отключился."
+				if _enet_peer == ev[1] or ev[1] == null:
+					_enet_peer = null
+					var was := is_session_connected()
+					_reset_session()
+					state = S.OFF
+					session_state_changed.emit()
+					if was:
+						peer_left.emit(why)
+					break
+			ENetConnection.EVENT_RECEIVE:
+				var packet_peer: ENetPacketPeer = ev[1]
+				_enet_peer = packet_peer
+				var packet: PackedByteArray = packet_peer.get_packet()
+				_deliver(packet)
+		if _enet == null:
+			break
+
+
+# ---------------------------------------------------------------------------
+# EOS-события лобби
+# ---------------------------------------------------------------------------
+func _on_lobby_updated() -> void:
+	if _lobby != null and state == S.HOSTING:
+		# Гость мог войти в лобби раньше, чем прислал hello: ждём hello.
+		if _lobby.members.size() >= 2:
+			for m in _lobby.members:
+				if m.product_user_id != my_id:
+					peer_id = m.product_user_id
+
+
+func _on_lobby_kicked() -> void:
+	var was := is_session_connected()
+	_reset_session()
+	state = S.OFF
+	session_state_changed.emit()
+	if was:
+		peer_left.emit("Сеанс закрыт хозяином.")
+
+
+func _log(text: String) -> void:
+	print("EOSNET: ", text)
+	net_log.emit(text)

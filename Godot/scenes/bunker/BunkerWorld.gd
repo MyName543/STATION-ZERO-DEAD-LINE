@@ -472,7 +472,15 @@ func _build_npcs() -> void:
 		tag.modulate = Color("#cfc6ae")
 		tag.outline_size = 8
 		tag.outline_modulate = Color(0, 0, 0, 0.85)
-		tag.position = Vector3(0, 2.05, 0)
+		# Механик, охранник и медик стоят близко друг к другу. Их подписи на
+		# одной высоте накладывались и читались как мыльное пятно, поэтому
+		# разводим их по трём ярусам: охранник выше всех, медик ниже всех.
+		var lift := 0.0
+		if role == "guard":
+			lift = 0.9
+		elif role == "mechanic":
+			lift = 0.45
+		tag.position = Vector3(0, 2.05 + lift, 0)
 		tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		n.add_child(tag)
 		var it := _interactable(n, Vector3(0, 1.1, 0.35), "Поговорить: " + str(p["name"]), 2.6, "npc")
@@ -575,20 +583,20 @@ func _build_ui() -> void:
 	# Подсказка управления — на подложке: над светлым потолком текст иначе не читается.
 	var hint_panel := PanelContainer.new()
 	hint_panel.add_theme_stylebox_override("panel", UITheme.panel_style(
-		Color(0.04, 0.05, 0.045, 0.62), Color(0.18, 0.20, 0.18, 0.7), 3))
+		Color(0.03, 0.04, 0.035, 0.86), Color(0.24, 0.27, 0.24, 0.9), 3))
 	# Якорь top-right сам по себе растит панель вверх и обрезает текст о край
 	# экрана. Поэтому задаём прямоугольник смещениями, а не position.
 	hint_panel.anchor_left = 1.0
 	hint_panel.anchor_right = 1.0
 	hint_panel.offset_left = -436.0
-	hint_panel.offset_top = 16.0
+	hint_panel.offset_top = 14.0
 	hint_panel.offset_right = -16.0
-	hint_panel.offset_bottom = 52.0
+	hint_panel.offset_bottom = 56.0
 	hint_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	root.add_child(hint_panel)
-	hint_label = UITheme.dim_label("WASD  ·  SHIFT бег  ·  E действие  ·  ESC пауза", 12)
+	hint_label = UITheme.label("WASD  ·  SHIFT бег  ·  E действие  ·  ESC пауза", 12, UITheme.TEXT)
 	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hint_label.modulate.a = 0.95
+	hint_label.modulate.a = 0.92
 	hint_panel.add_child(hint_label)
 
 	# Здоровье и силы
@@ -789,7 +797,10 @@ func _open_board() -> void:
 		var dest: String = str(t.get("location", "depot_yard"))
 		var b := UITheme.button("ВЫЕХАТЬ", true, 34)
 		b.pressed.connect(func():
-			GameState.accept_task(task_id)
+			# Гость не принимает контракт у себя: это делает хост, а сцена
+			# и снимок мира приходят обратно по сети.
+			if not Coop.is_client():
+				GameState.accept_task(task_id)
 			_close_modal()
 			travel_requested.emit(dest, task_id)
 		)
@@ -849,11 +860,14 @@ func _open_farm() -> void:
 	var b := UITheme.button("СОБРАТЬ", true, 38)
 	b.disabled = not ready
 	b.pressed.connect(func():
-		_farm_day = GameState.day
-		GameState.add_resources({"food": 8})
-		GameState.add_log("С фермы собран урожай: +8 еды.", "good")
+		var as_guest := Coop.is_client()
+		Coop.player_action("farm")
+		if not as_guest:
+			_farm_day = GameState.day
+			_show_toast("+8 еды")
+		else:
+			_show_toast("Запрос отправлен хозяину сеанса.")
 		_close_modal()
-		_show_toast("+8 еды")
 	)
 	row.add_child(b)
 	body.add_child(row)
@@ -875,11 +889,13 @@ func _open_generator() -> void:
 	var b := UITheme.button("ЗАПРАВИТЬ", true, 38)
 	b.disabled = float(GameState.resources.get("materials", 0)) < 5.0
 	b.pressed.connect(func():
-		if GameState.spend({"materials": 5}):
-			GameState.add_resource("energy", 12)
-			GameState.add_log("Генератор заправлен: +12 энергии.", "good")
-			_close_modal()
+		var as_guest := Coop.is_client()
+		Coop.player_action("generator")
+		if not as_guest:
 			_show_toast("+12 энергии")
+		else:
+			_show_toast("Запрос отправлен хозяину сеанса.")
+		_close_modal()
 	)
 	row.add_child(b)
 	body.add_child(row)
@@ -901,9 +917,12 @@ func _open_trade() -> void:
 	var b := UITheme.button("ОБМЕНЯТЬ", true, 38)
 	b.disabled = float(GameState.resources.get("materials", 0)) < 12.0
 	b.pressed.connect(func():
-		if GameState.spend({"materials": 12}):
-			GameState.add_resource("medicine", 4)
-			GameState.add_log("Обмен с торговцем: +4 медикамента.", "good")
+		if Coop.is_client():
+			Coop.player_action("trade_medicine")
+			_show_toast("Запрос отправлен хозяину сеанса.")
+			_close_modal()
+		else:
+			Coop.player_action("trade_medicine")
 			_open_trade()
 	)
 	row.add_child(b)
@@ -921,11 +940,13 @@ func _open_trade() -> void:
 	ab.disabled = float(GameState.resources.get("materials", 0)) < 10.0 \
 		or int(GameState.player_state.get("reserve", 0)) > GameState.PLAYER_MAX_RESERVE - 24
 	ab.pressed.connect(func():
-		if GameState.spend({"materials": 10}):
-			var got := GameState.add_player_ammo(24)
+		Coop.player_action("trade_ammo")
+		if Coop.is_client():
+			_show_toast("Запрос отправлен хозяину сеанса.")
+			_close_modal()
+		else:
 			if player:
 				player.apply_state(GameState.player_state)
-			GameState.add_log("Закупка патронов: +%d в резерв." % got, "good")
 			_open_trade()
 	)
 	arow.add_child(ab)
@@ -942,11 +963,13 @@ func _open_trade() -> void:
 	hb.disabled = GameState.player_health() >= 99.5 \
 		or float(GameState.resources.get("medicine", 0)) < 2.0
 	hb.pressed.connect(func():
-		if GameState.spend({"medicine": 2}):
-			var healed := GameState.heal_player(45.0)
+		Coop.player_action("trade_heal")
+		if Coop.is_client():
+			_show_toast("Запрос отправлен хозяину сеанса.")
+			_close_modal()
+		else:
 			if player:
 				player.apply_state(GameState.player_state)
-			GameState.add_log("Перевязка в лазарете: +%d здоровья." % int(healed), "good")
 			_open_trade()
 	)
 	hrow.add_child(hb)

@@ -33,6 +33,7 @@ SHEET = REPORTS / "visual_contact_sheet.png"
 # Порядок и подписи кадров. Новые локации идут последними.
 SHOT_TITLES = {
     "01_menu": "Главное меню",
+    "01b_coop": "Кооператив EOS",
     "02_settings": "Настройки",
     "03_bunker": "Бункер",
     "03b_armory": "Оружейный шкаф",
@@ -202,9 +203,11 @@ def contact_sheet(paths: list[Path]) -> None:
 
 
 def run_shots(timeout: int = 300) -> tuple[int, str]:
-    godot = shutil.which("godot")
+    godot = os.environ.get("GODOT_BIN", "").strip()
     if not godot:
-        return -1, "godot не найден в PATH"
+        godot = shutil.which("godot")
+    if not godot:
+        return -1, "godot не найден в PATH (задайте GODOT_BIN)"
     if SHOTS.exists():
         shutil.rmtree(SHOTS, ignore_errors=True)
     SHOTS.mkdir(parents=True, exist_ok=True)

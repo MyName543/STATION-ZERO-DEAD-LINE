@@ -132,11 +132,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.9
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.10
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.9.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.10.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -146,10 +146,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.9 `
-  "Build\releases\StationZero-v0.1.9.zip" `
+gh release create v0.1.10 `
+  "Build\releases\StationZero-v0.1.10.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.9" --notes "Что нового..."
+  --title "STATION ZERO v0.1.10" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в

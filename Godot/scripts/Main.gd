@@ -2055,8 +2055,14 @@ func _send_current_scene() -> void:
 	var path := current.scene_file_path
 	if path.find("Bunker") >= 0:
 		_broadcast_scene("bunker", {})
+	elif path.find("TrainInterior") >= 0:
+		_broadcast_scene("train", {})
 	elif path.find("TrainTransit") >= 0:
 		_broadcast_scene("transit", {"loc": _location_id, "task": _pending_task})
+	elif path.find("CityInterior") >= 0:
+		_broadcast_scene("city_interior", {"kind": str(current.get("kind"))})
+	elif path.find("CityHub") >= 0:
+		_broadcast_scene("city", {})
 	elif path.find("Expedition") >= 0:
 		_broadcast_scene("expedition", {"loc": _location_id, "task": _pending_task})
 	elif path.find("MainMenu") >= 0:

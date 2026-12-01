@@ -428,6 +428,7 @@ func _host_direct() -> void:
 		_direct_edit.text = EOSNet.lobby_code
 		_code_edit.text = EOSNet.lobby_code
 		_append_log("[color=#9ab77a]Прямой сеанс открыт: %s[/color]" % EOSNet.lobby_code)
+		_append_log("[color=#9ab77a]Разрешите UDP 31257 в брандмауэре; для интернета — Radmin/ZeroTier или проброс порта.[/color]")
 	else:
 		_append_log("[color=#c46a55]Прямой сеанс не открылся: %s[/color]" % EOSNet.last_error)
 	_refresh()

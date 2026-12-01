@@ -285,6 +285,9 @@ func _on_action(id: String, action: String, from_carry: bool) -> void:
 				_set_status("Нельзя надеть этот предмет.", UITheme.RED)
 		"take":
 			if Coop.is_client():
+				if GameState.carried_weight() + ItemDB.item_weight(id) > GameState.BAG_CAPACITY:
+					_set_status("Рюкзак полон.", UITheme.AMBER)
+					return
 				Coop.player_action("stash_take", {"id": id})
 				_set_status("Запрос на предмет отправлен хозяину.", UITheme.AMBER)
 				return

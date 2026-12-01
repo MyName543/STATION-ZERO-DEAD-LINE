@@ -35,6 +35,7 @@ var state: S = S.OFF
 var loopback := false
 var direct := false
 var _platform_ready := false
+var last_eos_log := ""
 var my_id := ""
 var peer_id := ""
 var my_name := "Начальник"
@@ -53,6 +54,8 @@ var _handshake_cd := 0.0
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	configure()
+	if HPlatform.has_signal("log_msg"):
+		HPlatform.log_msg.connect(_on_platform_log)
 
 
 # ---------------------------------------------------------------------------
@@ -245,11 +248,16 @@ func ensure_ready() -> bool:
 	creds.client_secret = str(_creds.get("client_secret", ""))
 	creds.encryption_key = str(_creds.get("encryption_key", ""))
 
+	last_eos_log = ""
 	var setup_ok := await HPlatform.setup_eos_async(creds)
 	_platform_ready = setup_ok
 	if not setup_ok:
 		state = S.ERROR
-		last_error = "EOS: не удалось инициализировать платформу. Проверьте ключи продукта."
+		last_error = "EOS: платформа не инициализировалась."
+		if last_eos_log != "":
+			last_error += " " + last_eos_log
+		else:
+			last_error += " Проверьте, что client_id и client_secret взяты у GameClient, а не у BPT-клиента."
 		session_state_changed.emit()
 		_log(last_error)
 		return false
@@ -260,7 +268,11 @@ func ensure_ready() -> bool:
 	var login_ok := await HAuth.login_anonymous_async(my_name)
 	if not login_ok:
 		state = S.ERROR
-		last_error = "EOS: вход не выполнен. Проверьте интернет и политику клиента в Epic Dev Portal."
+		last_error = "EOS: вход не выполнен."
+		if last_eos_log != "":
+			last_error += " " + last_eos_log
+		else:
+			last_error += " Проверьте интернет и политику клиента в Epic Dev Portal."
 		session_state_changed.emit()
 		_log(last_error)
 		return false
@@ -592,6 +604,13 @@ func _route(msg: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 # Loopback ENet (только тесты)
 # ---------------------------------------------------------------------------
+func _on_platform_log(msg: EOS.Logging.LogMessage) -> void:
+	# Оставляем последнюю ошибку SDK, чтобы окно кооператива объясняло
+	# причину, а не только «проверьте ключи».
+	if int(msg.level) <= int(EOS.Logging.LogLevel.Error):
+		last_eos_log = "%s: %s" % [str(msg.category), str(msg.message)]
+
+
 func _process(delta: float) -> void:
 	# Пока гость не получил welcome, повторяем hello: первый пакет мог уйти
 	# раньше, чем RTC-комната успела открыться.

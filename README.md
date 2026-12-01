@@ -52,13 +52,17 @@ godot --path Godot -- --shots        # серия скриншотов для в
 [Epic Dev Portal](https://dev.epicgames.com/portal):
 
 1. Создайте продукт, sandbox и deployment.
-2. Возьмите `product_id`, `sandbox_id`, `deployment_id` и `client_id`.
-   `client_secret` нужен только если его требует политика клиента; не
-   публикуйте секрет в открытом виде.
-3. Заполните `Godot/data/eos_config.json` (он попадает в сборку) или
+2. Возьмите `product_id`, `sandbox_id`, `deployment_id` и `client_id` **у
+   GameClient** в Product Settings → Clients. Не используйте BPT Client:
+   его ключи относятся к BuildPatch Tool и не годятся для игрового SDK.
+   `client_secret` не публикуйте в открытом виде.
+3. В Client Policy включите Lobbies и Sessions и все действия Lobbies
+   (`connect`, `readLobby`, `findLobbies`, `findLobbiesByUserId`,
+   `findInvitesByUserId`).
+4. Заполните `Godot/data/eos_config.json` (он попадает в сборку) или
    `user://eos_config.json` рядом с настройками игрока. Второй файл
    перекрывает первый и удобен для локальной разработки.
-4. Перезапустите игру. Если ключей нет, окно кооператива покажет путь к
+5. Перезапустите игру. Если ключей нет, окно кооператива покажет путь к
    файлу и кнопку «Открыть папку конфига».
 
 Транспорт: лобби EOS + RTC data channel. Большие сообщения режутся на
@@ -132,11 +136,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.10
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.11
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.10.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.11.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -146,10 +150,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.10 `
-  "Build\releases\StationZero-v0.1.10.zip" `
+gh release create v0.1.11 `
+  "Build\releases\StationZero-v0.1.11.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.10" --notes "Что нового..."
+  --title "STATION ZERO v0.1.11" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в

@@ -371,17 +371,22 @@ func _refresh() -> void:
 
 func _show_eos_help() -> void:
 	var d := AcceptDialog.new()
-	d.title = "EOS: AccessDenied при создании лобби"
-	d.dialog_text = """Epic Online Services пускает вас в аккаунт (Device ID), но продукт пока не разрешает создавать лобби.
+	d.title = "EOS: ключи и политика клиента"
+	d.dialog_text = """Если игра не создаёт лобби, проверьте три вещи в Epic Dev Portal.
 
-Что проверить в Epic Dev Portal:
-1. dev.epicgames.com/portal → ваша организация.
-2. Product → Sandbox → Deployment: deployment активен.
-3. Product Settings → Client Policy: включены Lobby и RTC (Lobbies, Sessions, RTC).
-4. Clients: ваш client_id привязан к этой Client Policy.
-5. Перезапустите игру после сохранения настроек.
+1. Ключи клиента:
+   Product Settings → Clients → ваш GameClient.
+   Скопируйте именно его Client ID и Client Secret.
+   Не используйте BPT Client — это отдельный ключ для BuildPatch Tool.
 
-Пока портал не разрешает Lobby, работает прямое подключение по IP:порту ниже. Оно не использует лобби EOS и проверено тестом --direct-test."""
+2. Политика:
+   Product Settings → Clients → Client policy.
+   Включите Lobbies и Sessions, все действия Lobbies (connect, readLobby, findLobbies, findLobbiesByUserId, findInvitesByUserId).
+
+3. Deployment:
+   Deployment должен быть Active, а client_id — привязан к этому продукту.
+
+После сохранения перезапустите игру. Прямое подключение по IP ниже работает даже без лобби EOS и проверено тестом --direct-test."""
 	d.ok_button_text = "ПОНЯТНО"
 	d.add_button("ОТКРЫТЬ ПОРТАЛ", true, "portal")
 	d.custom_action.connect(func(action: StringName):

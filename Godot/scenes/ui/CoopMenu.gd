@@ -237,14 +237,14 @@ func _host_card() -> Control:
 	_host_btn = UITheme.button("СОЗДАТЬ СЕАНС", true, 42)
 	_host_btn.pressed.connect(_host)
 	v.add_child(_host_btn)
-	v.add_child(UITheme.label("КОД ДЛЯ ДРУГА", 10, UITheme.DIM))
+	v.add_child(UITheme.label("КОД ДЛЯ ДРУГА · 5 БУКВ", 10, UITheme.DIM))
 	var code_row := UITheme.hbox(6)
 	_code_edit = LineEdit.new()
 	_code_edit.editable = false
-	_code_edit.placeholder_text = "появится после создания"
+	_code_edit.placeholder_text = "ПОСЛЕ СТАРТА"
 	_code_edit.custom_minimum_size = Vector2(0, 32)
 	_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_code_edit.add_theme_font_size_override("font_size", 12)
+	_code_edit.add_theme_font_size_override("font_size", 16)
 	_style_edit(_code_edit)
 	code_row.add_child(_code_edit)
 	_copy_btn = UITheme.small_button("КОПИРОВАТЬ")
@@ -271,18 +271,24 @@ func _join_card() -> Control:
 	pad.add_child(v)
 	v.add_child(UITheme.label("ВОЙТИ ПО КОДУ", 14, UITheme.AMBER))
 	var join_desc := UITheme.dim_label(
-		"Вставьте код, который прислал хозяин. Epic Games Launcher не нужен.", 11)
+		"Введите пять заглавных букв, которые прислал хозяин. Epic Games Launcher не нужен.", 11)
 	join_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	join_desc.custom_minimum_size = Vector2(0, 0)
 	v.add_child(join_desc)
 	v.add_child(UITheme.separator(1, Color("#2b352b")))
 	var code_row := UITheme.hbox(6)
 	_join_edit = LineEdit.new()
-	_join_edit.placeholder_text = "код сеанса"
+	_join_edit.placeholder_text = "ПЯТЬ БУКВ"
+	_join_edit.max_length = 32
 	_join_edit.custom_minimum_size = Vector2(0, 38)
 	_join_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_join_edit.add_theme_font_size_override("font_size", 13)
+	_join_edit.add_theme_font_size_override("font_size", 16)
 	_style_edit(_join_edit)
+	_join_edit.text_changed.connect(func(t: String):
+		var up := t.to_upper()
+		if up != t:
+			_join_edit.text = up
+			_join_edit.caret_column = up.length())
 	_join_edit.text_submitted.connect(func(_t): _join())
 	code_row.add_child(_join_edit)
 	v.add_child(code_row)
@@ -290,7 +296,7 @@ func _join_card() -> Control:
 	_join_btn.pressed.connect(_join)
 	v.add_child(_join_btn)
 	var join_note := UITheme.dim_label(
-		"Код одноразовый: сеанс живёт, пока хозяин не закроет игру или сеанс.", 10)
+		"Код из пяти заглавных букв. Сеанс живёт, пока хозяин не закроет игру или сеанс.", 10)
 	join_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	join_note.custom_minimum_size = Vector2(0, 0)
 	v.add_child(join_note)

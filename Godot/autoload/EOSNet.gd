@@ -30,6 +30,9 @@ const RTC_CHUNK := 1000
 const LOOPBACK_PORT := 31255
 const DIRECT_PORT := 31257
 const HANDSHAKE_RETRY := 0.7
+const CODE_ATTR := "STATION_CODE"
+const FRIEND_CODE_LEN := 5
+const FRIEND_ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 var state: S = S.OFF
 var loopback := false
@@ -41,6 +44,7 @@ var peer_id := ""
 var my_name := "Начальник"
 var peer_name := ""
 var lobby_code := ""
+var friend_code := ""
 var last_error := ""
 
 var _creds := {}
@@ -206,6 +210,18 @@ func join_direct(code: String, display_name: String) -> bool:
 	return true
 
 
+## Короткий код для друга: только заглавные буквы, без похожих I/O.
+## Сам код хранится в публичном атрибуте лобби, поэтому его можно найти
+## поиском, не показывая 32-символьный EOS lobby_id.
+func _make_friend_code() -> String:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var code := ""
+	for i in FRIEND_CODE_LEN:
+		code += FRIEND_ALPHABET[rng.randi_range(0, FRIEND_ALPHABET.length() - 1)]
+	return code
+
+
 func _local_ip() -> String:
 	for addr in IP.get_local_addresses():
 		if addr.contains(":"):
@@ -342,8 +358,14 @@ func host_session(display_name: String) -> bool:
 	_lobby.rtc_data_received.connect(_on_rtc_data)
 	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
 	_lobby.lobby_updated.connect(_on_lobby_updated)
+	# Публичный короткий код, по которому гость найдёт лобби поиском.
+	friend_code = _make_friend_code()
+	_lobby.add_attribute(CODE_ATTR, friend_code, EOS.Lobby.LobbyAttributeVisibility.Public)
+	if not await _lobby.update_async():
+		_log("Не удалось опубликовать короткий код. Оставлен полный ID лобби.")
+		friend_code = ""
 	my_id = HAuth.product_user_id
-	lobby_code = lobby.lobby_id
+	lobby_code = friend_code if friend_code != "" else lobby.lobby_id
 	state = S.HOSTING
 	code_generated.emit(lobby_code)
 	_log("Сеанс создан. Код: %s" % lobby_code)
@@ -385,9 +407,25 @@ func join_session(code: String, display_name: String) -> bool:
 		_log("Подключение к %s..." % clean)
 		return true
 
-	var lobby := await HLobbies.join_by_id_async(clean)
+	clean = clean.to_upper()
+	var lobby: HLobby = null
+	if clean.length() == 32 and clean.is_valid_hex_number():
+		lobby = await HLobbies.join_by_id_async(clean)
+	else:
+		# Короткий код ищем в публичном атрибуте лобби. Поиск EOS может
+		# отставать на пару секунд после создания сеанса.
+		for _attempt in 16:
+			var found = await HLobbies.search_by_attribute_async({
+				"key": CODE_ATTR,
+				"value": clean,
+			})
+			if found != null and found.size() > 0:
+				lobby = await HLobbies.join_async(found[0])
+				if lobby != null and lobby.is_valid():
+					break
+			await get_tree().create_timer(0.35).timeout
 	if lobby == null or not lobby.is_valid():
-		join_result.emit(false, "EOS: лобби не найдено. Проверьте код и что хост запустил сеанс.")
+		join_result.emit(false, "EOS: лобби с кодом %s не найдено. Проверьте код и что хост запустил сеанс." % clean)
 		state = S.ERROR
 		session_state_changed.emit()
 		return false
@@ -451,6 +489,7 @@ func _reset_session() -> void:
 	peer_name = ""
 	peer_id = ""
 	lobby_code = ""
+	friend_code = ""
 	_enet_peer = null
 	if _enet != null:
 		_enet = null

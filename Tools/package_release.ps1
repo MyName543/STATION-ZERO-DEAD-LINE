@@ -50,10 +50,18 @@ if (-not $SkipExport) {
         & $Godot --headless --path "Launcher" --import | Out-Null
 
         Write-Host "== Экспорт игры ==" -ForegroundColor Cyan
-        & $Godot --headless --path "Godot" --export-release "Windows Desktop" "..\Build\StationZero.exe"
+        $gameExportLog = & $Godot --headless --path "Godot" --export-release "Windows Desktop" "..\Build\StationZero.exe" 2>&1
+        $gameExportLog | Write-Host
+        if ($LASTEXITCODE -ne 0 -or ($gameExportLog -join "`n") -match "Project export for preset .* failed|Встраивание PCK") {
+            throw "Экспорт игры не удался. Закройте запущенную StationZero.exe и повторите сборку."
+        }
 
         Write-Host "== Экспорт лаунчера ==" -ForegroundColor Cyan
-        & $Godot --headless --path "Launcher" --export-release "Windows Launcher" "..\Build\StationZeroLauncher.exe"
+        $launcherExportLog = & $Godot --headless --path "Launcher" --export-release "Windows Launcher" "..\Build\StationZeroLauncher.exe" 2>&1
+        $launcherExportLog | Write-Host
+        if ($LASTEXITCODE -ne 0 -or ($launcherExportLog -join "`n") -match "Project export for preset .* failed") {
+            throw "Экспорт лаунчера не удался."
+        }
 
         # Godot иногда возвращает управление до того, как экспорт допишет exe.
         # Ждём стабильный размер, иначе в архив попадает предыдущая сборка.

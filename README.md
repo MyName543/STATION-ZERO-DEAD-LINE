@@ -42,8 +42,10 @@ godot --path Godot -- --shots        # серия скриншотов для в
 
 ## Кооператив (Epic Online Services)
 
-В меню есть «КООПЕРАТИВ · EOS»: хозяин создаёт сеанс и передаёт код,
-напарник вставляет код и попадает в тот же бункер. Оба видят силуэт друг
+В меню есть «КООПЕРАТИВ · EOS»: хозяин создаёт сеанс и получает короткий
+код из **пяти заглавных букв**, напарник вводит его и попадает в тот же
+бункер. Код хранится в публичном атрибуте EOS-лобби; полный 32-символьный
+ID по-прежнему принимается для совместимости. Оба видят силуэт друг
 друга и синхронно переходят на перегон и в вылазку. Мир, время, жители,
 задания и рейдеры считаются на машине хозяина; здоровье, патроны и рюкзак
 у каждого свои. Epic Games Launcher не нужен — вход анонимный по Device ID.
@@ -137,11 +139,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.11
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.12
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.11.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.12.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -151,10 +153,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.11 `
-  "Build\releases\StationZero-v0.1.11.zip" `
+gh release create v0.1.12 `
+  "Build\releases\StationZero-v0.1.12.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.11" --notes "Что нового..."
+  --title "STATION ZERO v0.1.12" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в

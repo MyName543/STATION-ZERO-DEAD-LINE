@@ -84,6 +84,9 @@ var max_stamina := 100.0
 var combat_enabled := false
 var ammo := MAG_SIZE
 var reserve := START_RESERVE
+var weapon_damage := SHOT_DAMAGE
+var mag_size := MAG_SIZE
+var armor_protection := 0.0
 var dead := false
 var spawn_point := Vector3.ZERO
 
@@ -132,6 +135,7 @@ var _melee_hit := false
 
 
 func _ready() -> void:
+	add_to_group("player")
 	collision_layer = 2
 	collision_mask = 1
 	floor_snap_length = 0.45
@@ -410,13 +414,13 @@ func try_shoot() -> bool:
 		return true
 	var target = hit.get("collider")
 	if target != null and target.has_method("take_damage"):
-		var killed: bool = target.take_damage(SHOT_DAMAGE, hit.get("position"))
+		var killed: bool = target.take_damage(weapon_damage, hit.get("position"))
 		hit_confirmed.emit(killed)
 	return true
 
 
 func reload() -> void:
-	if _reload_left > 0.0 or ammo >= MAG_SIZE or reserve <= 0 or dead:
+	if _reload_left > 0.0 or ammo >= mag_size or reserve <= 0 or dead:
 		return
 	_reload_left = RELOAD_TIME
 	_reload_anim = 1.0
@@ -424,7 +428,7 @@ func reload() -> void:
 	await get_tree().create_timer(RELOAD_TIME).timeout
 	if dead:
 		return
-	var need := MAG_SIZE - ammo
+	var need := mag_size - ammo
 	var take := mini(need, reserve)
 	ammo += take
 	reserve -= take
@@ -468,6 +472,7 @@ func take_damage(amount: float) -> void:
 	if dead or _invuln > 0.0:
 		return
 	_invuln = 0.45
+	amount *= (1.0 - clampf(armor_protection, 0.0, 0.8))
 	health = maxf(0.0, health - amount)
 	AudioDirector.play_2d("hurt", -4.0, randf_range(0.95, 1.05))
 	damaged.emit(amount)
@@ -483,10 +488,22 @@ func heal(amount: float) -> void:
 	health = minf(100.0, health + amount)
 
 
+## Снаряжение приходит из GameState: оружие меняет урон и магазин,
+## броня снижает входящий урон. Это не косметика.
+func apply_equipment(gear: Dictionary) -> void:
+	var weapon := ItemDB.get_item(str(gear.get("weapon", "")))
+	if not weapon.is_empty():
+		weapon_damage = float(weapon.get("damage", SHOT_DAMAGE))
+		mag_size = int(weapon.get("mag", MAG_SIZE))
+	ammo = mini(ammo, mag_size)
+	var armor := ItemDB.get_item(str(gear.get("armor", "")))
+	armor_protection = float(armor.get("protection", 0.0))
+
+
 ## Состояние переживает переход бункер → состав → вылазка → бункер.
 func apply_state(state: Dictionary) -> void:
 	health = clampf(float(state.get("health", health)), 1.0, 100.0)
-	ammo = clampi(int(state.get("ammo", ammo)), 0, MAG_SIZE)
+	ammo = clampi(int(state.get("ammo", ammo)), 0, mag_size)
 	reserve = clampi(int(state.get("reserve", reserve)), 0, MAX_RESERVE)
 	dead = false
 	_reload_left = 0.0
@@ -499,6 +516,12 @@ func apply_state(state: Dictionary) -> void:
 	visual.position.y = 0.0
 	if _gun:
 		_gun.visible = combat_enabled
+	ammo_changed.emit(ammo, reserve)
+
+
+func sync_ammo() -> void:
+	ammo = clampi(int(GameState.player_state.get("ammo", ammo)), 0, mag_size)
+	reserve = clampi(int(GameState.player_state.get("reserve", reserve)), 0, MAX_RESERVE)
 	ammo_changed.emit(ammo, reserve)
 
 

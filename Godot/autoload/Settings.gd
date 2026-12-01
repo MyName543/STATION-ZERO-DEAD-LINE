@@ -140,6 +140,10 @@ const DEFAULT_BINDINGS := {
 		{"type": "key", "code": KEY_ESCAPE},
 		{"type": "joy", "button": JOY_BUTTON_START},
 	],
+	"inventory": [
+		{"type": "key", "code": KEY_I},
+		{"type": "joy", "button": JOY_BUTTON_BACK},
+	],
 	"look_left": [
 		{"type": "axis", "axis": JOY_AXIS_RIGHT_X, "value": -1.0},
 	],

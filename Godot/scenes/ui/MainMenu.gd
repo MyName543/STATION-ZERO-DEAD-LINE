@@ -310,7 +310,8 @@ func _build_footer() -> void:
 	foot.offset_bottom = -22.0
 	foot.alignment = BoxContainer.ALIGNMENT_END
 	foot.add_theme_constant_override("separation", 14)
-	var build := UITheme.dim_label("ПРОТОТИП 0.2  ·  GODOT 4.7", 10)
+	var version := str(ProjectSettings.get_setting("application/config/version", "0.1.7"))
+	var build := UITheme.dim_label("ПРОТОТИП %s  ·  GODOT 4.7" % version, 10)
 	build.add_theme_constant_override("outline_size", 3)
 	build.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
 	foot.add_child(build)

@@ -19,6 +19,7 @@ const ACTION_LABELS := {
 	"reload": "Перезарядка",
 	"melee": "Удар прикладом",
 	"pause": "Пауза",
+	"inventory": "Инвентарь",
 }
 
 var _tabs: TabContainer
@@ -363,7 +364,8 @@ func _build_controls_tab() -> void:
 	v.add_child(UITheme.dim_label(
 		"Нажмите на клавишу, затем назначьте новую. ESC — отмена.", 11))
 	for action in ["move_forward", "move_back", "move_left", "move_right", "sprint",
-			"jump", "crouch", "interact", "fire", "aim", "reload", "melee", "pause"]:
+			"jump", "crouch", "interact", "fire", "aim", "reload", "melee", "pause",
+			"inventory"]:
 		_bind_row(v, action)
 
 	_section(v, "ГЕЙМПАД")

@@ -11,6 +11,9 @@ const LOCO := preload("res://assets/models/train/locomotive.glb")
 const CRATE := preload("res://assets/models/crate.glb")
 const BARREL := preload("res://assets/models/barrel.glb")
 const RAIL := preload("res://assets/models/rail_12m.glb")
+const InventoryMenuScript := preload("res://scenes/ui/InventoryMenu.gd")
+const PetScript := preload("res://scripts/pets/Pet.gd")
+const AtmosphereScript := preload("res://scripts/world/Atmosphere.gd")
 
 const BAG_CAPACITY := 42.0
 const RAID_SECONDS := 240.0
@@ -20,6 +23,8 @@ var route: Dictionary = {}
 var task_id := ""
 
 var player: PlayerCharacter
+var pet: Pet
+var atmosphere: Atmosphere
 var ui: CanvasLayer
 var root: Control
 var hp_bar: ProgressBar
@@ -58,6 +63,8 @@ var _containers_ready := false
 var _searched := 0
 var _ended := false
 var _paused := false
+var _inventory_open := false
+var _inventory_menu: Control
 var _extract_pos := Vector3.ZERO
 var _kills := 0
 var _toast_tween: Tween
@@ -84,8 +91,11 @@ func setup(id: String, r: Dictionary, tid: String) -> void:
 	_build_extraction()
 	_build_containers()
 	_build_player()
+	_spawn_pet()
 	_build_squad()
 	_build_ui()
+	atmosphere = AtmosphereScript.new()
+	add_child(atmosphere)
 	_show_banner()
 	# Рейдеры приходят не сразу: сначала даём осмотреться
 	_spawn_timer = 16.0 if location_id != "rift_edge" else 8.0
@@ -677,6 +687,17 @@ func _spawn_container(p: Vector3, rng: RandomNumberGenerator) -> void:
 	it.handler = func(_pl): _search(g, it, glow)
 
 
+func _spawn_pet() -> void:
+	if not bool(GameState.pet.get("adopted", false)) or not bool(GameState.pet.get("alive", true)):
+		return
+	pet = PetScript.new()
+	add_child(pet)
+	pet.set_target(player)
+	pet.barked.connect(func(near_enemy: bool):
+		if near_enemy:
+			_show_toast("%s рычит: рядом рейдеры." % GameState.pet_name()))
+
+
 func _build_player() -> void:
 	player = PlayerCharacter.new()
 	player.position = Vector3(0, 0.15, 7.5)
@@ -689,6 +710,7 @@ func _build_player() -> void:
 	player.died.connect(_on_player_died)
 	player.hit_confirmed.connect(_on_hit)
 	player.ammo_changed.connect(_on_ammo)
+	player.apply_equipment(GameState.equipment)
 	player.apply_state(GameState.player_state)
 
 
@@ -839,6 +861,15 @@ func _search(node: Node3D, it: Interactable, glow: Node3D) -> void:
 	_searched += 1
 	var roll := _roll_loot()
 	_add_loot(roll)
+	var special := ItemDB.roll_special(route)
+	var found := ""
+	if not special.is_empty() and _loot_weight < BAG_CAPACITY - 1.0:
+		var item_id := str(special.get("id", ""))
+		var got := GameState.carry_add(item_id, int(special.get("count", 1)))
+		if got > 0:
+			found = ItemDB.item_name(item_id)
+		else:
+			_show_toast("РЮКЗАК ПОЛОН: %s остался в контейнере." % ItemDB.item_name(item_id))
 	AudioDirector.play_3d("pickup", it.global_position, -10.0, randf_range(0.9, 1.1))
 	if glow:
 		glow.queue_free()
@@ -846,7 +877,7 @@ func _search(node: Node3D, it: Interactable, glow: Node3D) -> void:
 	it.prompt = ""
 	var tw := create_tween()
 	tw.tween_property(node, "rotation_degrees:z", randf_range(-7.0, 7.0), 0.25)
-	_show_toast("НАЙДЕНО: " + _format_loot(roll))
+	_show_toast("НАЙДЕНО: " + _format_loot(roll) + (("  + " + found) if found != "" else ""))
 
 
 func _roll_loot() -> Dictionary:
@@ -856,11 +887,13 @@ func _roll_loot() -> Dictionary:
 	var table: Dictionary = route.get("loot_table", {})
 	if table.is_empty():
 		table = {"materials": [2, 6, 1.0]}
+	var pet_bonus := GameState.pet_bonus()
 	for id in table:
 		var spec: Array = table[id]
 		var chance := float(spec[2]) if spec.size() > 2 else 1.0
 		if rng.randf() <= chance:
-			out[id] = rng.randi_range(int(spec[0]), int(spec[1]))
+			var amount := float(rng.randi_range(int(spec[0]), int(spec[1])))
+			out[id] = int(round(amount * (1.0 + pet_bonus)))
 	# Даже на бедной точке игрок не должен уходить с пустым рюкзаком.
 	if out.is_empty():
 		out["materials"] = rng.randi_range(2, 5)
@@ -1074,6 +1107,8 @@ func _build_ui() -> void:
 		tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		chips.add_child(tl)
 	tv.add_child(chips)
+	tv.add_child(UITheme.dim_label("%s · %.0f°C" % [
+		GameState.weather_name(), GameState.temperature], 10))
 
 	# Таймер
 	timer_label = UITheme.label("04:00", 30, UITheme.AMBER)
@@ -1353,8 +1388,42 @@ func _toggle_pause() -> void:
 	player.set_physics_process(not _paused)
 
 
+func _open_inventory() -> void:
+	if _ended or _inventory_open:
+		return
+	_inventory_open = true
+	_paused = true
+	pause_root.visible = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if player:
+		player.set_mouse_look(false)
+		player.set_physics_process(false)
+	_inventory_menu = InventoryMenuScript.new()
+	_inventory_menu.mode = "expedition"
+	_inventory_menu.closed.connect(_close_inventory)
+	ui.add_child(_inventory_menu)
+
+
+func _close_inventory() -> void:
+	_inventory_open = false
+	_paused = false
+	if _inventory_menu != null and is_instance_valid(_inventory_menu):
+		_inventory_menu.queue_free()
+	_inventory_menu = null
+	if not _ended and player:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		player.set_mouse_look(true)
+		player.set_physics_process(true)
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _ended:
+		return
+	if event.is_action_pressed("inventory") and not _paused:
+		_open_inventory()
+		get_viewport().set_input_as_handled()
+		return
+	if _inventory_open:
 		return
 	if event.is_action_pressed("pause"):
 		_toggle_pause()
@@ -1391,10 +1460,11 @@ func _process(delta: float) -> void:
 
 	hp_bar.value = player.health
 	stam_bar.value = player.stamina
-	weight_bar.value = _loot_weight
-	weight_label.text = "%d / %d" % [int(_loot_weight), int(BAG_CAPACITY)]
+	var total_weight := _loot_weight + GameState.carried_weight()
+	weight_bar.value = total_weight
+	weight_label.text = "%d / %d" % [int(total_weight), int(BAG_CAPACITY)]
 	weight_label.add_theme_color_override("font_color",
-		UITheme.AMBER if _loot_weight >= BAG_CAPACITY - 0.5 else UITheme.DIM)
+		UITheme.AMBER if total_weight >= BAG_CAPACITY - 0.5 else UITheme.DIM)
 
 	var dist := player.global_position.distance_to(_extract_pos)
 	distance_label.text = "ДО СОСТАВА: %d м" % int(dist)

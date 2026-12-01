@@ -4,10 +4,17 @@ extends Node3D
 ## Никаких постоянных панелей управления: только подсказки и контекстные окна.
 
 signal travel_requested(location_id: String, task_id: String)
+signal board_requested
 signal exit_requested
+
+const InventoryMenuScript := preload("res://scenes/ui/InventoryMenu.gd")
+const PetScript := preload("res://scripts/pets/Pet.gd")
+const AtmosphereScript := preload("res://scripts/world/Atmosphere.gd")
 
 var depot: DepotScene
 var player: PlayerCharacter
+var pet: Pet
+var atmosphere: Atmosphere
 var ui: CanvasLayer
 var root: Control
 var prompt_panel: PanelContainer
@@ -16,11 +23,14 @@ var clock_label: Label
 var hint_label: Label
 var hp_bar: ProgressBar
 var stamina_bar: ProgressBar
+var weight_label: Label
 var toast: Label
 var modal_root: Control
 
 var _modal_open := false
 var _paused := false
+var _inventory_open := false
+var _inventory_menu: Control
 var _clock: Timer
 var _mats := {}
 var _farm_day := -1
@@ -33,6 +43,7 @@ func _ready() -> void:
 	_build_ui()
 	_build_clock()
 	EventBus.time_changed.connect(_on_time)
+	EventBus.weather_changed.connect(_on_weather)
 	EventBus.log_added.connect(_on_log)
 	_on_time(GameState.day, GameState.hour)
 	_refresh_vitals()
@@ -81,6 +92,9 @@ func _build_world() -> void:
 	depot = DepotScene.new()
 	depot.gameplay = true
 	add_child(depot)
+	atmosphere = AtmosphereScript.new()
+	atmosphere.indoor = true
+	add_child(atmosphere)
 
 	_build_collision()
 	_build_train_collision()
@@ -90,9 +104,11 @@ func _build_world() -> void:
 	player.position = Vector3(17.5, 0.05, 11.2)
 	player.rotation.y = deg_to_rad(106)
 	add_child(player)
+	player.apply_equipment(GameState.equipment)
 	player.apply_state(GameState.player_state)
 	player.interact_pressed.connect(_on_interact)
 	player.prompt_changed.connect(_on_prompt)
+	_spawn_pet()
 
 	_build_board()
 	_build_farm()
@@ -101,7 +117,149 @@ func _build_world() -> void:
 	_build_train_point()
 	_build_workbench()
 	_build_table()
+	_build_lab()
+	_build_pet_corner()
+	_build_locker()
+	_build_radio()
+	_build_water()
+	_build_medbay()
 	_build_npcs()
+
+
+func _spawn_pet() -> void:
+	if not bool(GameState.pet.get("adopted", false)) or not bool(GameState.pet.get("alive", true)):
+		return
+	pet = PetScript.new()
+	add_child(pet)
+	pet.global_position = player.global_position + Vector3(2.0, 0, 1.4)
+	pet.set_target(player)
+	pet.barked.connect(_on_pet_bark)
+
+
+func _on_pet_bark(near_enemy: bool) -> void:
+	if near_enemy:
+		_show_toast("%s рычит: рядом чужие." % GameState.pet_name())
+		AudioDirector.play_2d("click", -22.0, 0.7)
+
+
+func _build_pet_corner() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(16.0, 0, -14.0)
+	add_child(g)
+	# Лежанка
+	_mesh_box(g, Vector3(2.2, 0.18, 1.5), Vector3(0, 0.12, 0), _mats["fabric_red"])
+	_mesh_box(g, Vector3(1.9, 0.10, 1.2), Vector3(0, 0.24, 0), _mats["paper_dark"])
+	# Будка
+	_mesh_box(g, Vector3(1.6, 1.2, 1.6), Vector3(-1.9, 0.6, -0.2), _mats["wood"])
+	_mesh_box(g, Vector3(1.8, 0.14, 1.8), Vector3(-1.9, 1.26, -0.2), _mats["wood_dark"])
+	_mesh_box(g, Vector3(0.7, 0.6, 0.06), Vector3(-1.9, 0.42, 0.6), _mats["wood_dark"])
+	# Миски
+	_mesh_cyl(g, 0.24, 0.10, Vector3(1.0, 0.10, 0.4), _mats["metal"])
+	_mesh_cyl(g, 0.24, 0.10, Vector3(1.45, 0.10, 0.4), _mats["metal"])
+	var warm := OmniLight3D.new()
+	warm.light_color = Color("#ffc483")
+	warm.light_energy = 1.8
+	warm.omni_range = 8.0
+	warm.position = Vector3(0, 2.2, 0.4)
+	g.add_child(warm)
+	_label3d(g, "ПИТОМЕЦ", Vector3(0, 1.55, 1.1), 36, Color("#d99a34"))
+	var it := _interactable(g, Vector3(0, 0.9, 0.8), "Питомец %s" % GameState.pet_name(), 2.8, "pet")
+	it.handler = func(_p): _open_pet()
+
+
+func _build_lab() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(-22.0, 0, -8.0)
+	add_child(g)
+	_mesh_box(g, Vector3(2.8, 0.10, 1.4), Vector3(0, 1.0, 0), _mats["metal"])
+	for dx in [-1.2, 1.2]:
+		_mesh_box(g, Vector3(0.10, 1.0, 0.10), Vector3(dx, 0.5, 0), _mats["metal"])
+	# Колбы и трубки
+	for i in 3:
+		_mesh_cyl(g, 0.12, 0.36, Vector3(-0.8 + i * 0.8, 1.26, 0.1),
+			_mats["green_light"] if i % 2 == 0 else _mats["amber"])
+	_mesh_box(g, Vector3(1.1, 0.08, 0.5), Vector3(0.0, 1.54, 0), _mats["paper_dark"])
+	var chem_light := OmniLight3D.new()
+	chem_light.light_color = Color("#c08ad9")
+	chem_light.light_energy = 2.0
+	chem_light.omni_range = 7.0
+	chem_light.position = Vector3(0, 2.1, 0.2)
+	g.add_child(chem_light)
+	_label3d(g, "ЛАБОРАТОРИЯ", Vector3(0, 2.0, 1.0), 34, Color("#c06ad9"))
+	var it := _interactable(g, Vector3(0, 1.1, 0.8), "Химический стол", 2.8, "lab")
+	it.handler = func(_p): _open_lab()
+	_solid(Vector3(3.0, 1.2, 1.5), Vector3(-22.0, 0.6, -8.0))
+
+
+func _build_locker() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(24.0, 0, 2.0)
+	add_child(g)
+	_mesh_box(g, Vector3(1.2, 2.0, 0.7), Vector3(0, 1.0, 0), _mats["metal"])
+	for i in 3:
+		_mesh_box(g, Vector3(1.0, 0.04, 0.02), Vector3(0, 1.5 - i * 0.45, 0.36), _mats["wood_dark"])
+	_label3d(g, "СКЛАД", Vector3(0, 2.25, 0.4), 30, Color("#a9c07a"))
+	var it := _interactable(g, Vector3(0, 1.1, 0.6), "Открыть склад", 2.6, "locker")
+	it.handler = func(_p): _open_inventory()
+	_solid(Vector3(1.2, 2.0, 0.7), Vector3(24.0, 1.0, 2.0))
+
+
+func _build_radio() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(-13.0, 0, -12.0)
+	add_child(g)
+	_mesh_box(g, Vector3(1.8, 0.9, 0.9), Vector3(0, 0.45, 0), _mats["metal"])
+	_mesh_box(g, Vector3(1.6, 0.08, 0.7), Vector3(0, 0.95, 0), _mats["wood_dark"])
+	_mesh_box(g, Vector3(0.8, 0.45, 0.08), Vector3(0, 1.2, 0.3), _mats["paper_dark"])
+	for i in 3:
+		_mesh_cyl(g, 0.06, 0.10, Vector3(-0.5 + i * 0.5, 1.08, 0.0), _mats["amber"])
+	_mesh_cyl(g, 0.025, 1.6, Vector3(0.7, 1.9, 0.0), _mats["metal"])
+	_label3d(g, "РАДИО", Vector3(0, 2.55, 0.3), 32, Color("#d99a34"))
+	var it := _interactable(g, Vector3(0, 1.0, 0.7), "Включить радио", 2.6, "radio")
+	it.handler = func(_p): _open_radio()
+	_solid(Vector3(1.9, 1.0, 1.0), Vector3(-13.0, 0.5, -12.0))
+
+
+func _build_water() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(-24.0, 0, 4.0)
+	add_child(g)
+	for i in 2:
+		_mesh_cyl(g, 0.75, 2.0, Vector3(-1.0 + i * 2.0, 1.0, 0), _mats["metal"])
+		_mesh_cyl(g, 0.82, 0.12, Vector3(-1.0 + i * 2.0, 2.0, 0), _mats["wood_dark"])
+	_mesh_box(g, Vector3(2.2, 0.12, 0.12), Vector3(0, 1.8, 0.8), _mats["metal"])
+	_mesh_box(g, Vector3(0.08, 1.0, 0.08), Vector3(-2.0, 1.5, 0.8), _mats["metal"])
+	var cool := OmniLight3D.new()
+	cool.light_color = Color("#8fd9d0")
+	cool.light_energy = 1.4
+	cool.omni_range = 7.0
+	cool.position = Vector3(0, 2.4, 0.4)
+	g.add_child(cool)
+	_label3d(g, "ВОДА", Vector3(0, 2.8, 0.4), 32, Color("#4b9b97"))
+	var it := _interactable(g, Vector3(0, 1.1, 0.9), "Осмотреть водоочиститель", 3.0, "water")
+	it.handler = func(_p): _open_module("water")
+	_solid(Vector3(3.4, 2.1, 1.8), Vector3(-24.0, 1.05, 4.0))
+
+
+func _build_medbay() -> void:
+	var g := Node3D.new()
+	g.position = Vector3(-24.0, 0, -2.0)
+	add_child(g)
+	_mesh_box(g, Vector3(1.2, 0.55, 2.1), Vector3(0, 0.28, 0), _mats["metal"])
+	_mesh_box(g, Vector3(1.0, 0.12, 1.9), Vector3(0, 0.58, 0), _mats["paper"])
+	_mesh_box(g, Vector3(0.6, 0.7, 0.8), Vector3(1.5, 0.35, -0.4), _mats["wood_dark"])
+	_mesh_box(g, Vector3(0.5, 0.25, 0.06), Vector3(-0.8, 1.6, 0.8), _mats["paper"])
+	_mesh_box(g, Vector3(0.12, 0.5, 0.06), Vector3(-0.8, 1.6, 0.8), _mats["fabric_red"])
+	var med_light := OmniLight3D.new()
+	med_light.light_color = Color("#ffd0b0")
+	med_light.light_energy = 1.3
+	med_light.omni_range = 6.0
+	med_light.position = Vector3(0, 2.0, 0.3)
+	g.add_child(med_light)
+	_label3d(g, "МЕДОТСЕК", Vector3(0, 2.1, 0.8), 32, Color("#b44b3a"))
+	var it := _interactable(g, Vector3(0, 1.0, 0.9), "Осмотреть медотсек", 2.8, "medbay")
+	it.handler = func(_p): _open_module("medbay")
+	_solid(Vector3(2.4, 0.7, 2.1), Vector3(-24.0, 0.35, -2.0))
 
 
 func _build_collision() -> void:
@@ -572,7 +730,7 @@ func _build_ui() -> void:
 	time_panel.add_theme_stylebox_override("panel", UITheme.panel_style(
 		Color(0.04, 0.05, 0.045, 0.72), Color(0.18, 0.20, 0.18, 0.8), 3))
 	time_panel.position = Vector2(16, 16)
-	time_panel.custom_minimum_size = Vector2(196, 0)
+	time_panel.custom_minimum_size = Vector2(270, 0)
 	root.add_child(time_panel)
 	var tv := UITheme.vbox(0)
 	time_panel.add_child(tv)
@@ -594,7 +752,7 @@ func _build_ui() -> void:
 	hint_panel.offset_bottom = 56.0
 	hint_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	root.add_child(hint_panel)
-	hint_label = UITheme.label("WASD  ·  SHIFT бег  ·  E действие  ·  ESC пауза", 12, UITheme.TEXT)
+	hint_label = UITheme.label("WASD  ·  SHIFT бег  ·  E действие  ·  I инвентарь  ·  ESC пауза", 12, UITheme.TEXT)
 	hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hint_label.modulate.a = 0.92
 	hint_panel.add_child(hint_label)
@@ -605,7 +763,7 @@ func _build_ui() -> void:
 		Color(0.04, 0.05, 0.045, 0.66), Color(0.18, 0.20, 0.18, 0.7), 3))
 	vitals.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	vitals.position = Vector2(16, -92)
-	vitals.custom_minimum_size = Vector2(250, 74)
+	vitals.custom_minimum_size = Vector2(250, 92)
 	root.add_child(vitals)
 	var vv := UITheme.vbox(4)
 	vitals.add_child(vv)
@@ -623,6 +781,8 @@ func _build_ui() -> void:
 	vv.add_child(sh)
 	stamina_bar = UITheme.bar(100, 100, UITheme.TEAL, 4)
 	vv.add_child(stamina_bar)
+	weight_label = UITheme.dim_label("РЮКЗАК 0 / 42 кг", 10)
+	vv.add_child(weight_label)
 
 	# Подсказка взаимодействия
 	prompt_panel = PanelContainer.new()
@@ -658,6 +818,9 @@ func _refresh_vitals() -> void:
 		return
 	hp_bar.value = GameState.player_health()
 	stamina_bar.value = player.stamina if player else 100.0
+	if weight_label != null:
+		weight_label.text = "РЮКЗАК %.1f / %.0f кг" % [
+			GameState.carried_weight(), GameState.BAG_CAPACITY]
 
 
 func _build_clock() -> void:
@@ -675,7 +838,11 @@ func _build_clock() -> void:
 func _on_time(d: int, h: int) -> void:
 	if clock_label == null:
 		return
-	clock_label.text = "СУТКИ %d · %02d:00" % [d, h]
+	clock_label.text = "СУТКИ %d · %02d:00 · %s" % [d, h, GameState.weather_name()]
+
+
+func _on_weather(_weather: String, _temperature: float) -> void:
+	_on_time(GameState.day, GameState.hour)
 
 
 func _on_log(text: String, kind: String) -> void:
@@ -845,32 +1012,273 @@ func _open_armory() -> void:
 
 
 func _open_farm() -> void:
-	var body := _open_modal("ФЕРМА", Vector2(560, 380))
-	var ready := _farm_day != GameState.day
+	var body := _open_modal("ФЕРМА", Vector2(720, 560))
 	body.add_child(UITheme.dim_label(
-		"Гидропоника под лампами. Растения живы, пока есть вода и свет.", 13))
+		"Гидропоника под лампами. Семена и вода — из рюкзака и склада.", 13))
+	body.add_child(UITheme.label("Вода: %.0f  ·  Семена: %d" % [
+		float(GameState.resources.get("water", 0)),
+		GameState.item_count("seeds", "stash")], 12, UITheme.DIM))
 	body.add_child(UITheme.separator())
-	body.add_child(UITheme.label("Состояние грядок: %s" % ("урожай поспел" if ready else "растёт"),
-		16, UITheme.GREEN if ready else UITheme.DIM))
-	body.add_child(UITheme.label("Вода в контуре: %.0f" % float(GameState.resources.get("water", 0)), 13, UITheme.DIM))
+	for i in 3:
+		var plot: Dictionary = GameState.farm_plot(i)
+		var state := str(plot.get("state", "empty"))
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", UITheme.panel_style(
+			Color("#161a17"), Color("#2f362f"), 3))
+		var row := UITheme.hbox(10)
+		card.add_child(row)
+		var v := UITheme.vbox(2)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.add_child(UITheme.label("ГРЯДКА %d" % (i + 1), 14, UITheme.TEXT))
+		var status := "пусто"
+		if state == "growing":
+			status = "растёт · %d / %d ч" % [int(plot.get("growth", 0.0)), GameState.FARM_GROW_HOURS]
+		elif state == "ready":
+			status = "урожай поспел"
+		v.add_child(UITheme.dim_label(status, 11))
+		if state == "growing":
+			v.add_child(UITheme.bar(float(plot.get("growth", 0.0)),
+				GameState.FARM_GROW_HOURS, UITheme.GREEN, 4))
+		row.add_child(v)
+		if state == "empty":
+			var plant := UITheme.button("ПОСЕЯТЬ", true, 36)
+			plant.custom_minimum_size = Vector2(150, 36)
+			plant.disabled = GameState.item_count("seeds", "stash") < 1 \
+				or float(GameState.resources.get("water", 0)) < 2.0
+			plant.pressed.connect(func():
+				if Coop.is_client():
+					Coop.player_action("plant", {"plot": i})
+					_show_toast("Запрос отправлен хозяину сеанса.")
+				else:
+					GameState.plant_plot(i)
+				_open_farm())
+			row.add_child(plant)
+		elif state == "ready":
+			var harvest := UITheme.button("СОБРАТЬ", true, 36)
+			harvest.custom_minimum_size = Vector2(150, 36)
+			harvest.pressed.connect(func():
+				if Coop.is_client():
+					Coop.player_action("harvest", {"plot": i})
+				else:
+					GameState.harvest_plot(i)
+				_open_farm())
+			row.add_child(harvest)
+		body.add_child(card)
+
+
+func _open_lab() -> void:
+	var body := _open_modal("ХИМИЧЕСКАЯ ЛАБОРАТОРИЯ", Vector2(680, 560))
+	body.add_child(UITheme.dim_label(
+		"Подпольная химия. Товар дорогой, но патруль умеет считать дым из трубы.", 13))
+	var heat := int(GameState.farm.get("heat", 0))
+	body.add_child(UITheme.label("ВНИМАНИЕ ПАТРУЛЯ: %d / 100" % heat, 13,
+		UITheme.RED if heat >= 70 else UITheme.AMBER if heat >= 35 else UITheme.DIM))
+	body.add_child(UITheme.bar(heat, 100, UITheme.RED if heat >= 70 else UITheme.AMBER, 5))
+	body.add_child(UITheme.separator())
+	body.add_child(UITheme.label("Основа: %d  ·  Стимулятор: %d  ·  Компоненты: %.0f" % [
+		GameState.item_count("chem_base", "stash"),
+		GameState.item_count("stimulant", "stash"),
+		float(GameState.resources.get("components", 0))], 12, UITheme.DIM))
+	var active := bool(GameState.farm.get("chem_active", false))
+	var ready := bool(GameState.farm.get("chem_ready", false))
+	if active:
+		body.add_child(UITheme.label("Партия идёт: %d / %d ч" % [
+			int(GameState.farm.get("chem_progress", 0.0)), GameState.CHEM_BATCH_HOURS],
+			14, UITheme.AMBER))
+		body.add_child(UITheme.bar(float(GameState.farm.get("chem_progress", 0.0)),
+			GameState.CHEM_BATCH_HOURS, UITheme.AMBER, 5))
+	elif ready:
+		body.add_child(UITheme.label("Партия готова к сбору.", 14, UITheme.GREEN))
+	else:
+		body.add_child(UITheme.dim_label("Стол чист. Нужны основа и компоненты.", 12))
 	body.add_child(UITheme.spacer())
-	var row := UITheme.hbox(10)
-	row.add_child(UITheme.label("Собрать: +8 еды", 14, UITheme.TEXT))
-	row.add_child(UITheme.spacer())
-	var b := UITheme.button("СОБРАТЬ", true, 38)
-	b.disabled = not ready
-	b.pressed.connect(func():
-		var as_guest := Coop.is_client()
-		Coop.player_action("farm")
-		if not as_guest:
-			_farm_day = GameState.day
-			_show_toast("+8 еды")
+	var row := UITheme.hbox(8)
+	var start := UITheme.button("ЗАПУСТИТЬ ПАРТИЮ", true, 38)
+	start.disabled = active or ready \
+		or GameState.item_count("chem_base", "stash") < 2 \
+		or float(GameState.resources.get("components", 0)) < 1.0
+	start.pressed.connect(func():
+		if Coop.is_client():
+			Coop.player_action("chem_start")
 		else:
-			_show_toast("Запрос отправлен хозяину сеанса.")
-		_close_modal()
-	)
-	row.add_child(b)
+			GameState.start_chem_batch()
+		_open_lab())
+	row.add_child(start)
+	var collect := UITheme.button("СОБРАТЬ", false, 38)
+	collect.disabled = not ready
+	collect.pressed.connect(func():
+		if Coop.is_client():
+			Coop.player_action("chem_collect")
+		else:
+			GameState.collect_chem_batch()
+		_open_lab())
+	row.add_child(collect)
+	var sell := UITheme.button("ПРОДАТЬ ЗА 40", false, 38)
+	sell.disabled = GameState.item_count("stimulant", "stash") < 1
+	sell.pressed.connect(func():
+		if Coop.is_client():
+			Coop.player_action("chem_sell")
+		else:
+			GameState.sell_stimulant()
+		_open_lab())
+	row.add_child(sell)
 	body.add_child(row)
+
+
+func _open_pet() -> void:
+	var body := _open_modal("ПИТОМЕЦ · %s" % GameState.pet_name(), Vector2(560, 420))
+	body.add_child(UITheme.dim_label(
+		"Собака ходит рядом, чует опасность и поднимает мораль. Корм — в рюкзаке.", 13))
+	body.add_child(UITheme.separator())
+	body.add_child(UITheme.label("Сытость: %d%%   ·   Привязанность: %d%%" % [
+		int(100.0 - float(GameState.pet.get("hunger", 0.0))),
+		int(GameState.pet.get("loyalty", 0.0))], 15, UITheme.TEXT))
+	body.add_child(UITheme.bar(100.0 - float(GameState.pet.get("hunger", 0.0)),
+		100, UITheme.GREEN, 5))
+	body.add_child(UITheme.bar(float(GameState.pet.get("loyalty", 0.0)),
+		100, UITheme.AMBER, 5))
+	body.add_child(UITheme.dim_label("Корм: %d" % (
+		GameState.item_count("pet_food", "stash") + GameState.item_count("pet_food", "carry")), 12))
+	body.add_child(UITheme.spacer())
+	var row := UITheme.hbox(8)
+	row.add_child(UITheme.spacer())
+	var feed := UITheme.button("НАКОРМИТЬ", true, 38)
+	feed.disabled = GameState.item_count("pet_food", "stash") <= 0 \
+		and GameState.item_count("pet_food", "carry") <= 0
+	feed.pressed.connect(func():
+		if Coop.is_client():
+			Coop.player_action("pet_feed")
+		else:
+			GameState.feed_pet()
+		_open_pet())
+	row.add_child(feed)
+	body.add_child(row)
+
+
+func _open_module(module_id: String) -> void:
+	if not GameState.modules.has(module_id):
+		return
+	var def: Dictionary = DataDB.MODULES[module_id]
+	var m: Dictionary = GameState.modules[module_id]
+	var body := _open_modal(str(def["name"]).to_upper(), Vector2(620, 480))
+	body.add_child(UITheme.dim_label(
+		"Модуль бункера: уровень, состояние и люди. Без работников мощность падает.", 13))
+	body.add_child(UITheme.separator())
+	body.add_child(UITheme.label("УРОВЕНЬ %d / %d   ·   СОСТОЯНИЕ %d%%" % [
+		int(m["level"]), int(def["max_level"]), int(float(m["condition"]) * 100.0)],
+		16, UITheme.TEXT))
+	body.add_child(UITheme.bar(float(m["condition"]) * 100.0, 100,
+		UITheme.RED if float(m["condition"]) < 0.35 else UITheme.AMBER, 5))
+	body.add_child(UITheme.dim_label("Работники: %d / %d" % [
+		m["workers"].size(), int(def.get("worker_slots", 0))], 12))
+	var prod := ""
+	for res in def.get("prod", {}):
+		prod += "+%s %s  " % [str(def["prod"][res]), str(DataDB.RESOURCES[res]["short"])]
+	for res in def.get("consume", {}):
+		prod += "−%s %s  " % [str(def["consume"][res]), str(DataDB.RESOURCES[res]["short"])]
+	body.add_child(UITheme.label(prod.strip_edges(), 13, UITheme.DIM))
+	body.add_child(UITheme.spacer())
+	var upgrade := UITheme.button("УЛУЧШИТЬ ДО %d" % (int(m["level"]) + 1), true, 38)
+	var cost := DataDB.module_upgrade_cost(module_id, int(m["level"]))
+	var cost_text: Array[String] = []
+	for res in cost:
+		cost_text.append("%d %s" % [int(cost[res]), str(DataDB.RESOURCES[res]["short"])])
+	upgrade.text = "УЛУЧШИТЬ  ·  " + ", ".join(cost_text)
+	upgrade.disabled = int(m["level"]) >= int(def["max_level"]) or not GameState.can_afford(cost)
+	upgrade.pressed.connect(func():
+		if Coop.is_client():
+			Coop.player_action("module_upgrade", {"id": module_id})
+		else:
+			GameState.upgrade_module(module_id)
+		_open_module(module_id))
+	body.add_child(upgrade)
+	if module_id == "water":
+		var purify := UITheme.button("ОЧИСТИТЬ ПАРТИЮ · 2 ЭНЕРГИИ", false, 38)
+		purify.disabled = float(GameState.resources.get("energy", 0)) < 2.0
+		purify.pressed.connect(func():
+			if Coop.is_client():
+				Coop.player_action("module_water")
+			else:
+				GameState.add_resource("energy", -2.0)
+				GameState.add_resource("water", 8.0)
+			_open_module(module_id))
+		body.add_child(purify)
+	if module_id == "medbay":
+		var heal := UITheme.button("ЛЕЧИТЬ НАЧАЛЬНИКА · 2 МЕДИКАМЕНТА", true, 38)
+		heal.disabled = GameState.player_health() >= 99.5 \
+			or float(GameState.resources.get("medicine", 0)) < 2.0
+		heal.pressed.connect(func():
+			if Coop.is_client():
+				Coop.player_action("module_heal")
+			else:
+				GameState.spend({"medicine": 2})
+				GameState.heal_player(45.0)
+			_open_module(module_id))
+		body.add_child(heal)
+
+
+func _open_radio() -> void:
+	var body := _open_modal("РАДИОСТАНЦИЯ «УГОЛЬНАЯ»", Vector2(620, 500))
+	body.add_child(UITheme.dim_label(
+		"Эфир ловит обрывки чужих передач. Погода, патрули, составы — всё связано.", 13))
+	body.add_child(UITheme.separator())
+	body.add_child(UITheme.label("ПОГОДА: %s · %.0f°C" % [
+		GameState.weather_name(), GameState.temperature], 16, UITheme.AMBER))
+	body.add_child(UITheme.dim_label(
+		"Видимость: %d%%   ·   Ночь: %s" % [
+			int(GameState.weather_visibility() * 100.0),
+			"да" if GameState.weather_is_night() else "нет"], 12))
+	body.add_child(UITheme.separator())
+	body.add_child(UITheme.label("СОСТАВ: %d%%  ·  топливо %d%%" % [
+		int(GameState.train.get("condition", 0)),
+		int(GameState.train.get("fuel", 0))], 14, UITheme.TEXT))
+	body.add_child(UITheme.label("ПАТРУЛЬ: %d / 100   ·   питомец: %s" % [
+		int(GameState.farm.get("heat", 0)), GameState.pet_name()], 13,
+		UITheme.RED if int(GameState.farm.get("heat", 0)) >= 70 else UITheme.DIM))
+	body.add_child(UITheme.spacer())
+	var row := UITheme.hbox(8)
+	row.add_child(UITheme.spacer())
+	var listen := UITheme.button("СЛУШАТЬ ЭФИР", true, 38)
+	listen.pressed.connect(func():
+		var lines := [
+			"«...на северном переезде чисто. Пока чисто...»",
+			"«...состав с углём ушёл к узлу. Кто видел — отзовитесь...»",
+			"«...не суйтесь в разлом после дождя. Слышите? Не суйтесь...»",
+			"«...патруль ищет дым. Если варите — гасите трубу...»",
+			"«...Ржавый? Если это ты, хозяин, — мы держим ворота...»",
+		]
+		GameState.add_log(lines[randi() % lines.size()], "hint")
+		_show_toast("Эфир шумит, но слова разобрать можно.")
+		_open_radio())
+	row.add_child(listen)
+	body.add_child(row)
+
+
+func _open_inventory() -> void:
+	if _modal_open or _paused:
+		return
+	_modal_open = true
+	_inventory_open = true
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if player:
+		player.set_mouse_look(false)
+		player.set_physics_process(false)
+	_inventory_menu = InventoryMenuScript.new()
+	_inventory_menu.mode = "bunker"
+	_inventory_menu.closed.connect(_close_inventory)
+	ui.add_child(_inventory_menu)
+
+
+func _close_inventory() -> void:
+	_inventory_open = false
+	_modal_open = false
+	if _inventory_menu != null and is_instance_valid(_inventory_menu):
+		_inventory_menu.queue_free()
+	_inventory_menu = null
+	if player and not _paused:
+		player.set_mouse_look(true)
+		player.set_physics_process(true)
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _open_generator() -> void:
@@ -994,6 +1402,36 @@ func _open_npc(index: int) -> void:
 		"farmer": line = "Грядки дадут урожай к вечеру. Если вода не уйдёт."
 		"engineer": line = "Я нашла схему старого узла. Кажется, он ещё жив."
 	body.add_child(UITheme.label("«%s»" % line, 15, Color("#cfc6ae")))
+	body.add_child(UITheme.separator())
+	var assign_row := UITheme.hbox(8)
+	assign_row.add_child(UITheme.dim_label("РАБОТА", 11))
+	var picker := OptionButton.new()
+	picker.add_item("Без дела")
+	var module_ids: Array[String] = []
+	for mid in DataDB.MODULES:
+		var def: Dictionary = DataDB.MODULES[mid]
+		if int(def.get("worker_slots", 0)) <= 0:
+			continue
+		module_ids.append(str(mid))
+		picker.add_item("%s  (%d/%d)" % [
+			str(def["name"]), GameState.modules[mid]["workers"].size(),
+			int(def["worker_slots"])])
+	var current_module := str(p.get("module", ""))
+	var selected := 0
+	for i in module_ids.size():
+		if module_ids[i] == current_module:
+			selected = i + 1
+	picker.selected = selected
+	picker.item_selected.connect(func(index: int):
+		var target := "" if index == 0 else module_ids[index - 1]
+		if Coop.is_client():
+			Coop.player_action("assign", {"pid": str(p["id"]), "module": target})
+			_show_toast("Запрос отправлен хозяину сеанса.")
+		else:
+			GameState.assign_person(str(p["id"]), target)
+			_open_npc(index))
+	assign_row.add_child(picker)
+	body.add_child(assign_row)
 	body.add_child(UITheme.spacer())
 	var row := UITheme.hbox(8)
 	row.add_child(UITheme.label("Назначение: %s" % (
@@ -1014,6 +1452,11 @@ func _open_travel() -> void:
 	var body := _open_modal("БРОНЕПОЕЗД «ГВОЗДЬ»", Vector2(700, 520))
 	body.add_child(UITheme.dim_label(
 		"Состав готов к выходу. Выберите точку и помните: лут теряется только со смертью.", 13))
+	var board := UITheme.button("ВОЙТИ В СОСТАВ", true, 38)
+	board.pressed.connect(func():
+		_close_modal()
+		board_requested.emit())
+	body.add_child(board)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_child(scroll)
@@ -1057,7 +1500,13 @@ func _open_travel() -> void:
 # Пауза
 # ---------------------------------------------------------------------------
 func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("inventory") and not _modal_open and not _paused:
+		_open_inventory()
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("pause"):
+		if _inventory_open:
+			_inventory_open = false
 		if _modal_open:
 			# В паузе ESC снимает паузу целиком: иначе окно исчезнет,
 			# а игрок останется замороженным с захваченной мышью.

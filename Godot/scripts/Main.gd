@@ -5,6 +5,9 @@ extends Node
 const MENU := preload("res://scenes/ui/MainMenu.tscn")
 const BUNKER := preload("res://scenes/bunker/Bunker.tscn")
 const TRANSIT := preload("res://scenes/train/TrainTransit.tscn")
+const TRAIN_INTERIOR := preload("res://scenes/train/TrainInterior.tscn")
+const CITY := preload("res://scenes/city/CityHub.tscn")
+const CITY_INTERIOR := preload("res://scenes/city/CityInterior.tscn")
 const EXPEDITION := preload("res://scenes/expedition/Expedition.tscn")
 const AVATAR := preload("res://scripts/coop/CoopAvatar.gd")
 const EOSNET_SCRIPT := preload("res://autoload/EOSNet.gd")
@@ -27,6 +30,10 @@ func _ready() -> void:
 	# Кооператив: гость повторяет сцены хоста, оба рисуют силуэт напарника.
 	Coop.scene_from_host.connect(_on_remote_scene)
 	Coop.travel_requested.connect(_on_guest_travel_request)
+	Coop.city_enter_requested.connect(_on_guest_city_enter)
+	Coop.city_exit_requested.connect(_on_guest_city_exit)
+	Coop.city_train_requested.connect(_on_guest_city_train)
+	Coop.city_open_requested.connect(_on_guest_city_open)
 	Coop.peer_transform.connect(_on_peer_transform)
 	Coop.peer_state_changed.connect(_on_coop_peer_state)
 	EOSNet.peer_joined.connect(_on_coop_peer_joined)
@@ -34,8 +41,20 @@ func _ready() -> void:
 	if args.has("--eos-test"):
 		_run_eos_test()
 		return
+	if args.has("--inventory-test"):
+		_run_inventory_test()
+		return
+	if args.has("--train-test"):
+		_run_train_test()
+		return
+	if args.has("--coop-live-test"):
+		_run_coop_live_test()
+		return
 	if args.has("--coop-test"):
 		_run_coop_test()
+		return
+	if args.has("--direct-test"):
+		_run_direct_test()
 		return
 	if args.has("--test"):
 		_run_smoke_test()
@@ -63,6 +82,19 @@ func _ready() -> void:
 		return
 	if args.has("--shots"):
 		_run_shots()
+		return
+	if args.has("--city"):
+		GameState.start_new_game()
+		goto_city()
+		return
+	if args.has("--city-test"):
+		_run_city_test()
+		return
+	if args.has("--city-shot"):
+		_run_city_shot()
+		return
+	if args.has("--coop-shot"):
+		_run_coop_shot()
 		return
 	if args.has("--bunker") or args.has("--transit") or args.has("--expedition"):
 		GameState.start_new_game()
@@ -98,6 +130,7 @@ func _run_eos_test() -> void:
 		print("EOS TEST: PASS user=%s" % _mask_id(EOSNet.my_id))
 	else:
 		print("EOS TEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+	EOSNet.leave_session("Тест завершён.")
 	get_tree().quit(0 if ok else 1)
 
 
@@ -109,6 +142,283 @@ func _mask_id(value: String) -> String:
 
 ## Проверка транспорта кооператива без Epic-ключей: два EOSNet-узла на
 ## loopback-ENet проходят рукопожатие и обмениваются сообщениями.
+var _inv_checks := 0
+var _inv_failures := 0
+
+
+func _inv_check(ok: bool, label: String) -> void:
+	_inv_checks += 1
+	if not ok:
+		_inv_failures += 1
+		print("INVENTORY FAIL: ", label)
+
+
+func _run_coop_shot() -> void:
+	var dir := OS.get_environment("SZ_SHOTS")
+	if dir == "":
+		dir = ProjectSettings.globalize_path("user://shots")
+	DirAccess.make_dir_recursive_absolute(dir)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1600, 900))
+		DisplayServer.window_set_position(Vector2i(0, 0))
+	GameState.start_new_game()
+	goto_menu()
+	await get_tree().create_timer(0.7).timeout
+	if current != null and current.has_method("_open_coop"):
+		current.call("_open_coop")
+		await get_tree().create_timer(1.0).timeout
+		await _shot(dir, "coop_preview")
+	print("COOP SHOTS: %s" % dir)
+	get_tree().quit(0)
+
+
+func _run_city_shot() -> void:
+	var dir := OS.get_environment("SZ_SHOTS")
+	if dir == "":
+		dir = ProjectSettings.globalize_path("user://shots")
+	DirAccess.make_dir_recursive_absolute(dir)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+		DisplayServer.window_set_size(Vector2i(1600, 900))
+		DisplayServer.window_set_position(Vector2i(0, 0))
+	GameState.start_new_game()
+	goto_city()
+	await get_tree().create_timer(1.0).timeout
+	await _shot(dir, "city_preview")
+	var door := _critic_interactable("enter_warehouse")
+	if door != null and current != null:
+		door.interact(current.get("player"))
+		await get_tree().create_timer(0.8).timeout
+		await _shot(dir, "city_warehouse_preview")
+	print("CITY SHOTS: %s" % dir)
+	get_tree().quit(0)
+
+
+func _run_city_test() -> void:
+	var checks := 0
+	var fails := 0
+	GameState.start_new_game()
+	goto_city()
+	await get_tree().create_timer(0.7).timeout
+	if current == null or current.scene_file_path.find("CityHub") < 0:
+		print("CITY TEST: FAIL city scene")
+		get_tree().quit(1)
+		return
+	checks += 1
+	var door := _critic_interactable("enter_warehouse")
+	if door == null:
+		fails += 1
+		print("CITY TEST FAIL: warehouse door")
+	else:
+		door.interact(current.get("player"))
+		await get_tree().create_timer(0.7).timeout
+		if current == null or current.scene_file_path.find("CityInterior") < 0:
+			fails += 1
+			print("CITY TEST FAIL: interior")
+		else:
+			checks += 1
+			var loot := _critic_interactable("loot")
+			if loot == null:
+				fails += 1
+				print("CITY TEST FAIL: loot")
+			else:
+				loot.interact(current.get("player"))
+				await get_tree().process_frame
+				if int(current.get("_searched")) < 1:
+					fails += 1
+					print("CITY TEST FAIL: search")
+				else:
+					checks += 1
+			current.emit_signal("exit_requested")
+			await get_tree().create_timer(0.6).timeout
+			if current == null or current.scene_file_path.find("CityHub") < 0:
+				fails += 1
+				print("CITY TEST FAIL: back to city")
+			else:
+				checks += 1
+	for kind in ["gas", "bank", "police", "shop", "flat"]:
+		_goto_city_interior(kind)
+		await get_tree().create_timer(0.4).timeout
+		if current == null or current.scene_file_path.find("CityInterior") < 0 \
+				or str(current.get("kind")) != kind:
+			fails += 1
+			print("CITY TEST FAIL: interior " + kind)
+		else:
+			checks += 1
+		if current != null:
+			current.emit_signal("exit_requested")
+		await get_tree().create_timer(0.35).timeout
+	if current != null:
+		current.emit_signal("station_requested")
+	await get_tree().create_timer(0.5).timeout
+	if current == null or current.scene_file_path.find("TrainInterior") < 0:
+		fails += 1
+		print("CITY TEST FAIL: station to train")
+	else:
+		checks += 1
+	print("CITY TEST: %s checks=%d failed=%d" % [
+		"PASS" if fails == 0 else "FAIL", checks, fails])
+	get_tree().quit(0 if fails == 0 else 1)
+
+
+func _run_inventory_test() -> void:
+	_inv_checks = 0
+	_inv_failures = 0
+
+	GameState.start_new_game()
+	_inv_check(ItemDB.has_item("medkit"), "item db loads")
+	_inv_check(GameState.stash.has("medkit"), "starter stash")
+	GameState.player_state["health"] = 50.0
+	var took := GameState.move_to_carry("medkit", 1)
+	_inv_check(took == 1, "move medkit to bag")
+	_inv_check(GameState.carried_weight() > 0.0, "bag weight")
+	_inv_check(GameState.use_item("medkit", true), "use medkit")
+	_inv_check(GameState.player_health() >= 89.0, "medkit heals")
+
+	GameState.start_new_game()
+	var food_before := float(GameState.resources.get("food", 0.0))
+	_inv_check(GameState.plant_plot(0), "plant plot")
+	GameState.advance_hours(GameState.FARM_GROW_HOURS)
+	_inv_check(str(GameState.farm_plot(0).get("state", "")) == "ready", "crop ready")
+	_inv_check(GameState.harvest_plot(0), "harvest")
+	_inv_check(float(GameState.resources.get("food", 0.0)) > food_before, "food gained")
+
+	GameState.start_new_game()
+	_inv_check(GameState.start_chem_batch(), "chem start")
+	GameState.advance_hours(GameState.CHEM_BATCH_HOURS)
+	_inv_check(bool(GameState.farm.get("chem_ready", false)), "chem ready")
+	_inv_check(GameState.collect_chem_batch(), "chem collect")
+	_inv_check(GameState.item_count("stimulant", "stash") == 1, "stimulant stored")
+	_inv_check(GameState.sell_stimulant(), "chem sell")
+
+	GameState.start_new_game()
+	var hunger_before := float(GameState.pet.get("hunger", 0.0))
+	_inv_check(GameState.feed_pet(), "feed pet")
+	_inv_check(float(GameState.pet.get("hunger", 100.0)) < hunger_before, "pet hunger down")
+	GameState.advance_hours(4)
+	_inv_check(["clear", "overcast", "rain", "storm", "fog", "snow"].has(GameState.weather),
+		"weather valid")
+
+	GameState.start_new_game()
+	var menu = load("res://scenes/ui/InventoryMenu.gd").new()
+	menu.mode = "bunker"
+	add_child(menu)
+	await get_tree().process_frame
+	_inv_check(menu._tabs != null and menu._tabs.get_tab_count() == 3, "inventory tabs")
+	menu.queue_free()
+
+	print("INVENTORY TEST: %s checks=%d failed=%d" % [
+		"PASS" if _inv_failures == 0 else "FAIL", _inv_checks, _inv_failures])
+	get_tree().quit(0 if _inv_failures == 0 else 1)
+
+
+func _run_coop_live_test() -> void:
+	GameState.start_new_game()
+	var ok: bool = await Coop.host_start()
+	if ok and EOSNet.lobby_code != "":
+		print("COOP LIVE TEST: PASS code=%s" % EOSNet.lobby_code)
+	else:
+		print("COOP LIVE TEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+	Coop.end_session("test")
+	await get_tree().create_timer(0.5).timeout
+	get_tree().quit(0 if ok else 1)
+
+
+func _run_train_test() -> void:
+	var checks := 0
+	var fails := 0
+	GameState.start_new_game()
+	goto_train()
+	await get_tree().create_timer(0.5).timeout
+	if current == null or current.scene_file_path.find("TrainInterior") < 0:
+		print("TRAIN TEST: FAIL scene=%s" % (current.scene_file_path if current else "null"))
+		get_tree().quit(1)
+		return
+	checks += 1
+	var player = current.get("player")
+	if player == null:
+		fails += 1
+		print("TRAIN TEST FAIL: player")
+	var map := _critic_interactable("map")
+	if map == null:
+		fails += 1
+		print("TRAIN TEST FAIL: map point")
+	else:
+		map.interact(player)
+		await get_tree().process_frame
+		if not bool(current.get("_modal_open")):
+			fails += 1
+			print("TRAIN TEST FAIL: map modal")
+		else:
+			checks += 1
+		current.call("_close_modal")
+	await get_tree().process_frame
+	var before := float(GameState.train.get("condition", 0.0))
+	GameState.spend({"materials": 8})
+	GameState.repair_train()
+	if float(GameState.train.get("condition", 0.0)) <= before:
+		fails += 1
+		print("TRAIN TEST FAIL: repair")
+	else:
+		checks += 1
+	current.call("_open_inventory")
+	await get_tree().process_frame
+	if not bool(current.get("_modal_open")):
+		fails += 1
+		print("TRAIN TEST FAIL: inventory")
+	else:
+		checks += 1
+	current.call("_close_inventory")
+	await get_tree().process_frame
+	current.emit_signal("exit_requested")
+	await get_tree().create_timer(0.4).timeout
+	if current == null or current.scene_file_path.find("Bunker") < 0:
+		fails += 1
+		print("TRAIN TEST FAIL: exit to bunker")
+	else:
+		checks += 1
+	print("TRAIN TEST: %s checks=%d failed=%d" % [
+		"PASS" if fails == 0 else "FAIL", checks, fails])
+	get_tree().quit(0 if fails == 0 else 1)
+
+
+func _run_direct_test() -> void:
+	var fails: Array[String] = []
+	var host = EOSNET_SCRIPT.new()
+	host.name = "DirectTestHost"
+	add_child(host)
+	var guest = EOSNET_SCRIPT.new()
+	guest.name = "DirectTestGuest"
+	add_child(guest)
+	await get_tree().process_frame
+	var host_ok: bool = host.host_direct("Хозяин")
+	if not host_ok:
+		fails.append("host_direct: " + str(host.last_error))
+	var guest_ok: bool = guest.join_direct(host.lobby_code, "Гость")
+	if not guest_ok:
+		fails.append("join_direct: " + str(guest.last_error))
+	var wait := 0
+	while (host.state != EOSNet.S.CONNECTED or guest.state != EOSNet.S.CONNECTED) and wait < 120:
+		await get_tree().create_timer(0.05).timeout
+		wait += 1
+	if host.state != EOSNet.S.CONNECTED:
+		fails.append("host not connected (%d)" % int(host.state))
+	if guest.state != EOSNet.S.CONNECTED:
+		fails.append("guest not connected (%d)" % int(guest.state))
+	if guest.peer_name != "Хозяин":
+		fails.append("host name: " + guest.peer_name)
+	if host.peer_name != "Гость":
+		fails.append("guest name: " + host.peer_name)
+	host.leave_session("test")
+	guest.leave_session("test")
+	host.queue_free()
+	guest.queue_free()
+	print("DIRECT TEST: %s %s" % ["PASS" if fails.is_empty() else "FAIL",
+		"" if fails.is_empty() else " · ".join(fails)])
+	get_tree().quit(0 if fails.is_empty() else 1)
+
+
 func _run_coop_test() -> void:
 	var fails: Array[String] = []
 	var host = EOSNET_SCRIPT.new()
@@ -209,6 +519,10 @@ func _run_smoke_test() -> void:
 	if GameState.resources["food"] == food0:
 		fails.append("food unchanged after 24h")
 	GameState.player_state = {"health": 61.0, "ammo": 7, "reserve": 133}
+	GameState.stash["medkit"] = 3
+	GameState.farm["plots"][0]["state"] = "ready"
+	GameState.pet["hunger"] = 77.0
+	GameState.weather = "rain"
 	if not SaveSystem.save_game(true):
 		fails.append("save failed")
 	var before: float = float(GameState.resources["materials"])
@@ -222,6 +536,14 @@ func _run_smoke_test() -> void:
 		fails.append("player health not restored: %.1f" % GameState.player_health())
 	if int(GameState.player_state.get("ammo", -1)) != 7 or int(GameState.player_state.get("reserve", -1)) != 133:
 		fails.append("player ammo not restored: %s" % str(GameState.player_state))
+	if GameState.item_count("medkit", "stash") != 3:
+		fails.append("stash not restored")
+	if str(GameState.farm.get("plots", [{}])[0].get("state", "")) != "ready":
+		fails.append("farm not restored")
+	if not is_equal_approx(float(GameState.pet.get("hunger", 0.0)), 77.0):
+		fails.append("pet not restored")
+	if GameState.weather != "rain":
+		fails.append("weather not restored")
 	GameState.player_state["reserve"] = 220
 	var add1 := GameState.add_player_ammo(24)
 	var add2 := GameState.add_player_ammo(24)
@@ -1024,6 +1346,29 @@ func _run_shots() -> void:
 	await get_tree().create_timer(1.1).timeout
 	await _shot(dir, "03_bunker")
 
+	goto_train()
+	await get_tree().create_timer(0.8).timeout
+	await _shot(dir, "03e_train")
+	if current != null and current.has_method("_open_map"):
+		current.call("_open_map")
+		await get_tree().create_timer(0.3).timeout
+		await _shot(dir, "03f_train_map")
+		current.call("_close_modal")
+		await get_tree().create_timer(0.2).timeout
+	goto_city()
+	await get_tree().create_timer(0.9).timeout
+	await _shot(dir, "03g_city")
+	var city_door := _critic_interactable("enter_warehouse")
+	if city_door != null and current != null:
+		city_door.interact(current.get("player"))
+		await get_tree().create_timer(0.8).timeout
+		await _shot(dir, "03h_city_warehouse")
+		if current != null:
+			current.emit_signal("exit_requested")
+		await get_tree().create_timer(0.5).timeout
+	goto_bunker()
+	await get_tree().create_timer(0.8).timeout
+
 	# Оружейный шкаф: каталог из 23 единиц должен читаться, а не обрезаться.
 	var armory := _critic_interactable("armory")
 	if armory != null and current != null:
@@ -1033,6 +1378,24 @@ func _run_shots() -> void:
 		if current.has_method("_close_modal"):
 			current.call("_close_modal")
 		await get_tree().create_timer(0.2).timeout
+
+	if current != null and current.has_method("_open_inventory"):
+		current.call("_open_inventory")
+		await get_tree().create_timer(0.3).timeout
+		await _shot(dir, "03c_inventory")
+		if current.has_method("_close_inventory"):
+			current.call("_close_inventory")
+		await get_tree().create_timer(0.2).timeout
+
+	for kind in ["farm", "lab", "pet"]:
+		var point := _critic_interactable(kind)
+		if point != null and current != null:
+			point.interact(current.get("player"))
+			await get_tree().create_timer(0.3).timeout
+			await _shot(dir, "03d_" + kind)
+			if current.has_method("_close_modal"):
+				current.call("_close_modal")
+			await get_tree().create_timer(0.2).timeout
 
 	if current != null and current.has_method("_toggle_pause"):
 		current.call("_toggle_pause")
@@ -1502,6 +1865,22 @@ func _switch(scene: PackedScene) -> Node:
 	return inst
 
 
+func _switch_with(scene: PackedScene, setup: Callable) -> Node:
+	_clear_remote_avatar()
+	if current:
+		current.queue_free()
+		current = null
+	var inst := scene.instantiate()
+	setup.call(inst)
+	add_child(inst)
+	current = inst
+	fade.color.a = 1.0
+	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tw := create_tween()
+	tw.tween_property(fade, "color:a", 0.0, 0.45)
+	return inst
+
+
 func goto_menu() -> void:
 	GameState.is_running = false
 	var m := _switch(MENU)
@@ -1535,15 +1914,67 @@ func _on_continue() -> void:
 func _on_quit() -> void:
 	if GameState.has_active_game():
 		SaveSystem.save_game(true)
+	EOSNet.leave_session("Выход из игры.")
 	get_tree().quit()
 
 
 func goto_bunker() -> void:
 	var b := _switch(BUNKER)
 	b.travel_requested.connect(_on_travel)
+	b.board_requested.connect(goto_train)
 	b.exit_requested.connect(goto_menu)
 	Coop.bind_player(b.get("player") as Node3D)
 	_broadcast_scene("bunker", {})
+
+
+func goto_train() -> void:
+	if Coop.is_client():
+		return
+	var t := _switch(TRAIN_INTERIOR)
+	t.travel_requested.connect(_on_travel)
+	t.city_requested.connect(goto_city)
+	t.exit_requested.connect(goto_bunker)
+	Coop.bind_player(t.get("player") as Node3D)
+	_broadcast_scene("train", {})
+
+
+func goto_city() -> void:
+	if Coop.is_client():
+		return
+	var c := _switch(CITY)
+	c.interior_requested.connect(_on_city_interior)
+	c.station_requested.connect(_on_city_station)
+	c.exit_requested.connect(_on_city_station)
+	Coop.bind_player(c.get("player") as Node3D)
+	_broadcast_scene("city", {})
+
+
+func _on_city_interior(kind: String) -> void:
+	if Coop.is_client():
+		Coop.player_action("city_enter", {"kind": kind})
+		return
+	_goto_city_interior(kind)
+
+
+func _goto_city_interior(kind: String) -> void:
+	var i := _switch_with(CITY_INTERIOR, func(node): node.kind = kind)
+	i.exit_requested.connect(_on_city_exit)
+	Coop.bind_player(i.get("player") as Node3D)
+	_broadcast_scene("city_interior", {"kind": kind})
+
+
+func _on_city_exit() -> void:
+	if Coop.is_client():
+		Coop.player_action("city_exit")
+		return
+	goto_city()
+
+
+func _on_city_station() -> void:
+	if Coop.is_client():
+		Coop.player_action("city_train")
+		return
+	goto_train()
 
 
 func _on_travel(location_id: String, task_id: String) -> void:
@@ -1555,6 +1986,11 @@ func _on_travel(location_id: String, task_id: String) -> void:
 
 
 func _travel_host(location_id: String, task_id: String) -> void:
+	if float(GameState.train.get("condition", 0.0)) < 20.0:
+		GameState.add_log("Состав не готов к выходу: сначала ремонт.", "warn")
+		goto_bunker()
+		return
+	GameState.train["fuel"] = maxf(0.0, float(GameState.train.get("fuel", 70.0)) - 4.0)
 	_location_id = location_id
 	_route = DataDB.LOCATIONS.get(location_id, {})
 	_pending_task = task_id
@@ -1590,6 +2026,10 @@ func _on_expedition_finished(success: bool, loot: Dictionary, reason: String) ->
 		goto_menu()
 		return
 	var objective_met := GameState.is_objective_met(_pending_task, loot)
+	if success:
+		GameState.commit_carry()
+	else:
+		GameState.clear_carry()
 	GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met)
 	_pending_task = ""
 	_location_id = ""
@@ -1633,6 +2073,33 @@ func _on_guest_travel_request(location_id: String, task_id: String) -> void:
 		_travel_host(location_id, task_id)
 
 
+func _on_guest_city_enter(kind: String) -> void:
+	if Coop.is_host():
+		_goto_city_interior(kind)
+
+
+func _on_guest_city_exit() -> void:
+	if Coop.is_host():
+		goto_city()
+
+
+func _on_guest_city_train() -> void:
+	if Coop.is_host():
+		goto_train()
+
+
+func _on_guest_city_open() -> void:
+	if Coop.is_host():
+		goto_city()
+
+
+func _on_train_city() -> void:
+	if Coop.is_client():
+		Coop.player_action("city_open")
+		return
+	goto_city()
+
+
 func _on_coop_peer_state() -> void:
 	if not EOSNet.is_session_connected():
 		_clear_remote_avatar()
@@ -1647,10 +2114,38 @@ func _on_remote_scene(scene_name: String, payload: Variant) -> void:
 			goto_menu()
 		"bunker":
 			goto_bunker()
+		"train":
+			_apply_train()
+		"city":
+			_apply_city()
+		"city_interior":
+			_apply_city_interior(str(d.get("kind", "warehouse")))
 		"transit":
 			_apply_transit(d)
 		"expedition":
 			_apply_expedition(d)
+
+
+func _apply_city() -> void:
+	var c := _switch(CITY)
+	c.interior_requested.connect(_on_city_interior)
+	c.station_requested.connect(_on_city_station)
+	c.exit_requested.connect(_on_city_station)
+	Coop.bind_player(c.get("player") as Node3D)
+
+
+func _apply_city_interior(kind: String) -> void:
+	var i := _switch_with(CITY_INTERIOR, func(node): node.kind = kind)
+	i.exit_requested.connect(_on_city_exit)
+	Coop.bind_player(i.get("player") as Node3D)
+
+
+func _apply_train() -> void:
+	var t := _switch(TRAIN_INTERIOR)
+	t.travel_requested.connect(_on_travel)
+	t.city_requested.connect(_on_train_city)
+	t.exit_requested.connect(goto_bunker)
+	Coop.bind_player(t.get("player") as Node3D)
 
 
 func _apply_transit(d: Dictionary) -> void:
@@ -1690,7 +2185,8 @@ func _is_world_scene() -> bool:
 	if current == null:
 		return false
 	var path := current.scene_file_path
-	return path.find("Bunker") >= 0 or path.find("Expedition") >= 0
+	return path.find("Bunker") >= 0 or path.find("Expedition") >= 0 \
+		or path.find("TrainInterior") >= 0 or path.find("City") >= 0
 
 
 func _clear_remote_avatar() -> void:

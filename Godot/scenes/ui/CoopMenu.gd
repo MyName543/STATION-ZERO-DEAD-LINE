@@ -16,6 +16,9 @@ var _leave_btn: Button
 var _copy_btn: Button
 var _creds_hint: Label
 var _open_folder_btn: Button
+var _direct_edit: LineEdit
+var _direct_host_btn: Button
+var _direct_join_btn: Button
 var _log: RichTextLabel
 var _busy := false
 var _refresh_cd := 0.0
@@ -36,6 +39,13 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh()
 	set_process(true)
+	call_deferred("_warm_eos")
+
+
+func _warm_eos() -> void:
+	if EOSNet.state == EOSNet.S.OFF and EOSNet.credentials_ok():
+		await EOSNet.ensure_ready()
+		_refresh()
 
 
 func _process(delta: float) -> void:
@@ -61,7 +71,7 @@ func _build() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	_panel = PanelContainer.new()
-	_panel.custom_minimum_size = Vector2(860, 568)
+	_panel.custom_minimum_size = Vector2(860, 650)
 	_panel.add_theme_stylebox_override("panel", UITheme.panel_style(
 		Color("#0e1310"), Color("#3c463b"), 5, 1))
 	center.add_child(_panel)
@@ -137,6 +147,31 @@ func _build() -> void:
 	root.add_child(cards)
 	cards.add_child(_host_card())
 	cards.add_child(_join_card())
+
+	# Прямое подключение: работает без лобби EOS, когда Lobby в продукте
+	# ещё не разрешён. В локальной сети или через Radmin/ZeroTier.
+	var direct := UITheme.hbox(8)
+	var direct_v := UITheme.vbox(1)
+	direct_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	direct_v.add_child(UITheme.label("ПРЯМОЕ ПОДКЛЮЧЕНИЕ · IP", 12, UITheme.DIM))
+	direct_v.add_child(UITheme.dim_label(
+		"Запасной путь без лобби EOS: локальная сеть или Radmin/ZeroTier.", 10))
+	direct.add_child(direct_v)
+	_direct_edit = LineEdit.new()
+	_direct_edit.placeholder_text = "IP:порт"
+	_direct_edit.custom_minimum_size = Vector2(190, 32)
+	_direct_edit.add_theme_font_size_override("font_size", 12)
+	_style_edit(_direct_edit)
+	direct.add_child(_direct_edit)
+	_direct_host_btn = UITheme.small_button("ХОСТ")
+	_direct_host_btn.custom_minimum_size = Vector2(86, 32)
+	_direct_host_btn.pressed.connect(_host_direct)
+	direct.add_child(_direct_host_btn)
+	_direct_join_btn = UITheme.small_button("ВОЙТИ")
+	_direct_join_btn.custom_minimum_size = Vector2(86, 32)
+	_direct_join_btn.pressed.connect(_join_direct)
+	direct.add_child(_direct_join_btn)
+	root.add_child(direct)
 
 	# Ключи Epic
 	var creds := UITheme.hbox(10)
@@ -303,6 +338,12 @@ func _refresh() -> void:
 		or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
 	_leave_btn.disabled = _busy or Coop.role == Coop.Role.OFFLINE
 	_copy_btn.disabled = EOSNet.lobby_code == ""
+	if _direct_host_btn != null:
+		_direct_host_btn.disabled = _busy or EOSNet.is_session_connected() \
+			or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
+		_direct_join_btn.disabled = _busy or _direct_edit.text.strip_edges() == "" \
+			or EOSNet.is_session_connected() \
+			or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
 	_code_edit.text = EOSNet.lobby_code
 	if not _code_edit.text.is_empty() and _join_edit.text.is_empty() and Coop.is_client():
 		_join_edit.text = _code_edit.text
@@ -353,6 +394,42 @@ func _host() -> void:
 		_append_log("[color=#9ab77a]Сеанс создан. Код скопирован в поле слева.[/color]")
 	else:
 		_append_log("[color=#c46a55]Не удалось создать сеанс: %s[/color]" % EOSNet.last_error)
+	_refresh()
+
+
+func _host_direct() -> void:
+	if _busy:
+		return
+	_busy = true
+	_refresh()
+	_append_log("[color=#d99a34]Открываю прямой сеанс...[/color]")
+	var ok: bool = Coop.host_direct()
+	_busy = false
+	if ok:
+		_direct_edit.text = EOSNet.lobby_code
+		_code_edit.text = EOSNet.lobby_code
+		_append_log("[color=#9ab77a]Прямой сеанс открыт: %s[/color]" % EOSNet.lobby_code)
+	else:
+		_append_log("[color=#c46a55]Прямой сеанс не открылся: %s[/color]" % EOSNet.last_error)
+	_refresh()
+
+
+func _join_direct() -> void:
+	if _busy:
+		return
+	var code := _direct_edit.text.strip_edges()
+	if code == "":
+		_set_status("НУЖЕН IP:ПОРТ", "Хозяин пришлёт адрес вида 192.168.1.10:31257.", UITheme.AMBER)
+		return
+	_busy = true
+	_refresh()
+	_append_log("[color=#d99a34]Прямое подключение к %s...[/color]" % code)
+	var ok: bool = Coop.join_direct(code)
+	_busy = false
+	if ok:
+		_append_log("[color=#9ab77a]Подключение открыто. Ждём ответ хозяина.[/color]")
+	else:
+		_append_log("[color=#c46a55]Не удалось подключиться: %s[/color]" % EOSNet.last_error)
 	_refresh()
 
 

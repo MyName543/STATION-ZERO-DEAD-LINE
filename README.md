@@ -17,6 +17,8 @@ godot --path Godot
 
 ```powershell
 godot --path Godot -- --bunker       # сразу бункер
+godot --path Godot -- --train       # сразу вагон бронепоезда
+godot --path Godot -- --city        # сразу центральный район
 godot --path Godot -- --transit      # перегон
 godot --path Godot -- --expedition   # вылазка
 godot --path Godot -- --shots        # серия скриншотов для визуального критика
@@ -61,14 +63,20 @@ godot --path Godot -- --shots        # серия скриншотов для в
 
 Транспорт: лобби EOS + RTC data channel. Большие сообщения режутся на
 куски по 1000 байт (лимит EOS — 1170). Синхронизируются сцены, время,
-ресурсы, жители, задания и позиции игроков. Рейдеры и содержимое
-контейнеров в вылазке пока считаются на каждой машине отдельно — это
-следующий этап; общий бункер и маршруты уже работают.
+ресурсы, жители, задания и позиции игроков.
 
-Для проверки кода без ключей есть loopback-тест на 127.0.0.1:
+Если Epic возвращает `AccessDenied` при создании лобби, это настройка
+продукта в Dev Portal (Client Policy → Lobbies), а не код игры. На этот
+случай в окне кооператива есть **прямое подключение по IP:порту**:
+хозяин нажимает «ХОСТ» и передаёт адрес вида `192.168.1.10:31257`,
+гость вводит его в «ВОЙТИ». Работает в локальной сети и через
+Radmin/ZeroTier; для интернета нужен проброс UDP 31257.
+
+Для проверки без ключей есть loopback- и direct-тесты:
 
 ```powershell
 godot --path Godot --headless -- --coop-test
+godot --path Godot --headless -- --direct-test
 ```
 
 ## Тесты
@@ -82,6 +90,10 @@ godot --path Godot --headless -- --npc-test
 godot --path Godot --headless -- --bunker-test
 godot --path Godot --headless -- --settings-test
 godot --path Godot --headless -- --coop-test
+godot --path Godot --headless -- --direct-test
+godot --path Godot --headless -- --inventory-test
+godot --path Godot --headless -- --train-test
+godot --path Godot --headless -- --city-test
 godot --path Godot --headless -- --critic-test
 ```
 
@@ -120,11 +132,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.7
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.8
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.7.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.8.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -134,10 +146,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.7 `
-  "Build\releases\StationZero-v0.1.7.zip" `
+gh release create v0.1.8 `
+  "Build\releases\StationZero-v0.1.8.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.7" --notes "Что нового..."
+  --title "STATION ZERO v0.1.8" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в
@@ -193,3 +205,27 @@ gh release create v0.1.7 `
       Ошибка `OS.execute` (автолоад настроек не загружался) исправлена.
 - [x] Текст: MSDF 64 px / pixel range 12, oversampling для canvas_items,
       MSAA по умолчанию; FXAA/TAA больше не мылят интерфейс.
+
+## Новые системы (2026-12-01)
+
+- **Инвентарь** — `I`: личный рюкзак с весом, общий склад, применение
+  аптечек/пайков/патронов, экипировка оружия и брони. Предметы описаны в
+  `Godot/data/items.json` и читаются `ItemDB`.
+- **Погода и сутки** — `Atmosphere.gd`: солнце/луна, туман, дождь, снег и
+  гроза; погода влияет на рост фермы, износ состава и видимость. Часы и
+  погода видны в HUD бункера, поезда, города и вылазки.
+- **Питомец Ржавый** — следует за игроком, рычит на рейдеров, кормится
+  кормом из рюкзака, даёт бонус к добыче и морали.
+- **Ферма и лаборатория** — три грядки (посев, полив, сбор) и подпольная
+  химия: партия, товар, продажа и внимание патруля. Высокое внимание
+  приводит к облаве.
+- **Бункер глубже** — водоочиститель, медотсек, радио, склад, лаборатория,
+  уголок питомца; назначение людей на модули, улучшения, ремонт и лечение.
+- **Поезд как хаб** — отдельный вагон с картой маршрутов, верстаком,
+  койкой, печью, складом и экипажем. Из вагона можно поехать на вылазку
+  или в город, вернуться в бункер.
+- **Город** — один центральный район с улицами, складами, заправкой,
+  банком, полицейским участком, магазином и жилым домом. В каждое здание
+  можно войти; внутри свои помещения, лут и охрана.
+- **Кооператив** — добавлен прямой IP-режим на случай `AccessDenied`
+  лобби EOS; сцены города и вагона тоже синхронизируются.

@@ -1,0 +1,119 @@
+{
+  "medkit": {
+    "name": "Аптечка",
+    "kind": "consumable",
+    "weight": 1.2,
+    "value": 18,
+    "heal": 40.0,
+    "color": "#b44b3a",
+    "desc": "Перевязка и обезболивающее. Восстанавливает 40 здоровья."
+  },
+  "food_pack": {
+    "name": "Сухой паёк",
+    "kind": "consumable",
+    "weight": 0.8,
+    "value": 6,
+    "food": 8.0,
+    "color": "#c9a05a",
+    "desc": "Калории для долгой смены. +8 еды на складе."
+  },
+  "water_can": {
+    "name": "Фляга воды",
+    "kind": "consumable",
+    "weight": 1.0,
+    "value": 5,
+    "water": 10.0,
+    "color": "#4b9b97",
+    "desc": "Чистая вода в помятой фляге. +10 воды."
+  },
+  "ammo_box": {
+    "name": "Патроны 5.56",
+    "kind": "consumable",
+    "weight": 0.9,
+    "value": 14,
+    "ammo": 24,
+    "color": "#d99a34",
+    "desc": "Двадцать четыре патрона в резерв."
+  },
+  "pet_food": {
+    "name": "Корм для собаки",
+    "kind": "consumable",
+    "weight": 0.5,
+    "value": 4,
+    "pet_food": 35.0,
+    "color": "#a98b5e",
+    "desc": "Собака будет довольна. Утоляет голод питомца."
+  },
+  "seeds": {
+    "name": "Семена",
+    "kind": "material",
+    "weight": 0.1,
+    "value": 3,
+    "color": "#7fa05f",
+    "desc": "Грядки без семян — просто земля."
+  },
+  "chem_base": {
+    "name": "Химическая основа",
+    "kind": "material",
+    "weight": 0.6,
+    "value": 12,
+    "color": "#8f6cf0",
+    "desc": "Сырьё для подпольной лаборатории."
+  },
+  "stimulant": {
+    "name": "Стимулятор «Пыль»",
+    "kind": "valuable",
+    "weight": 0.2,
+    "value": 55,
+    "illegal": true,
+    "color": "#c06ad9",
+    "desc": "Товар, за который платят и которым рискуют."
+  },
+  "scrap": {
+    "name": "Лом",
+    "kind": "material",
+    "weight": 0.7,
+    "value": 2,
+    "color": "#8e8878",
+    "desc": "Металл, из которого можно что-то собрать."
+  },
+  "armor_plate": {
+    "name": "Бронепластина",
+    "kind": "armor",
+    "weight": 5.5,
+    "value": 45,
+    "protection": 0.18,
+    "color": "#5f6f72",
+    "desc": "Тяжёлая, но держит удар. Снижает входящий урон."
+  },
+  "weapon_pistol": {
+    "name": "Пистолет «Клещ»",
+    "kind": "weapon",
+    "weight": 2.4,
+    "value": 35,
+    "damage": 22.0,
+    "mag": 12,
+    "color": "#b08a4a",
+    "desc": "Лёгкий и быстрый. Меняет урон и магазин."
+  },
+  "weapon_shotgun": {
+    "name": "Дробовик «Гвоздь»",
+    "kind": "weapon",
+    "weight": 4.2,
+    "value": 58,
+    "damage": 48.0,
+    "mag": 6,
+    "color": "#9a5a3a",
+    "desc": "Для близких разговоров. Меняет урон и магазин."
+  },
+  "weapon_rifle": {
+    "name": "Винтовка «Ветер»",
+    "kind": "weapon",
+    "weight": 3.6,
+    "value": 52,
+    "damage": 34.0,
+    "mag": 24,
+    "color": "#7f8f72",
+    "desc": "Штатная винтовка начальника."
+  }
+}

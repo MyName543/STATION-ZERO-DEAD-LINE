@@ -2,11 +2,14 @@ extends Node
 ## Игровое состояние и симуляция бункера.
 ## Всё, что можно сохранить, живёт здесь и сериализуется в SaveSystem.
 
-const SAVE_VERSION := 3
+const SAVE_VERSION := 4
 const MAX_SQUAD := 3
 const SQUAD_MIN_HEALTH := 25.0
 const PLAYER_MAG := 24
 const PLAYER_MAX_RESERVE := 240
+const BAG_CAPACITY := 42.0
+const FARM_GROW_HOURS := 6
+const CHEM_BATCH_HOURS := 6
 
 var day: int = 1
 var hour: int = 7
@@ -21,6 +24,14 @@ var log_lines: Array = []
 var flags: Dictionary = {}
 var difficulty: int = 1
 var player_state: Dictionary = {"health": 100.0, "ammo": 24, "reserve": 72}
+## Инвентарь: склад общий, рюкзак и снаряжение — личные.
+var stash: Dictionary = {}
+var carried_items: Dictionary = {}
+var equipment: Dictionary = {"weapon": "weapon_rifle", "armor": ""}
+var weather := "clear"
+var temperature := 14.0
+var pet: Dictionary = {}
+var farm: Dictionary = {}
 
 var is_running := false
 ## Гость кооператива не считает симуляцию: мир приходит снимками от хоста.
@@ -90,6 +101,29 @@ func start_new_game() -> void:
 	player_state = {"health": 100.0, "ammo": 24, "reserve": 72}
 	log_lines = []
 	difficulty = 1
+	stash = {
+		"medkit": 1, "food_pack": 2, "water_can": 1, "ammo_box": 1,
+		"pet_food": 2, "seeds": 3, "chem_base": 2, "scrap": 1,
+	}
+	carried_items = {"medkit": 1, "food_pack": 1, "water_can": 1}
+	equipment = {"weapon": "weapon_rifle", "armor": ""}
+	weather = "clear"
+	temperature = 14.0
+	pet = {
+		"name": "Ржавый", "species": "dog", "adopted": true,
+		"hunger": 45.0, "loyalty": 65.0, "alive": true,
+	}
+	farm = {
+		"plots": [
+			{"state": "empty", "growth": 0.0},
+			{"state": "empty", "growth": 0.0},
+			{"state": "empty", "growth": 0.0},
+		],
+		"chem_progress": 0.0,
+		"chem_active": false,
+		"chem_ready": false,
+		"heat": 0,
+	}
 
 	# штатная расстановка
 	for p in people:
@@ -111,6 +145,10 @@ func _emit_all() -> void:
 	EventBus.people_changed.emit()
 	EventBus.time_changed.emit(day, hour)
 	EventBus.task_board_changed.emit()
+	EventBus.weather_changed.emit(weather, temperature)
+	EventBus.inventory_changed.emit()
+	EventBus.pet_changed.emit()
+	EventBus.farm_changed.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -135,12 +173,16 @@ func _tick_hour() -> void:
 		_night_report()
 
 	var delta := _simulate_hour()
+	_tick_weather()
+	_tick_farm()
+	_tick_pet()
 	_maybe_event()
 	# Начальник отлёживается в бункере: здоровье медленно восстанавливается само.
 	player_state["health"] = minf(100.0, float(player_state.get("health", 100.0)) + 2.0)
 	autosave_accum = 0.0
 	EventBus.time_changed.emit(day, hour)
 	EventBus.resources_changed.emit(resources)
+	EventBus.weather_changed.emit(weather, temperature)
 	if delta != "":
 		EventBus.log_added.emit(delta, "warn")
 
@@ -213,7 +255,12 @@ func _simulate_hour() -> String:
 		EventBus.people_changed.emit()
 
 	# Износ поезда и модулей
-	train["condition"] = max(0.0, float(train.get("condition", 100.0)) - 0.015)
+	var wear := 0.015
+	if weather == "storm":
+		wear += 0.10
+	elif weather == "snow":
+		wear += 0.03
+	train["condition"] = maxf(0.0, float(train.get("condition", 100.0)) - wear)
 	for id in modules:
 		modules[id]["condition"] = max(0.0, float(modules[id]["condition"]) - 0.002)
 	EventBus.modules_changed.emit()
@@ -229,6 +276,20 @@ func _night_report() -> void:
 
 
 func _maybe_event() -> void:
+	# Высокое внимание патруля — не только цифра: облава забирает товар
+	# и материалы, а люди теряют веру в начальника.
+	if int(farm.get("heat", 0)) >= 70 and randi() % 3 == 0:
+		var lost := minf(float(resources.get("materials", 0.0)), 18.0)
+		add_resource("materials", -lost)
+		if _count_in(stash, "stimulant") > 0:
+			_put(stash, "stimulant", -1)
+		farm["heat"] = maxi(0, int(farm["heat"]) - 45)
+		for p in people:
+			p["morale"] = maxf(0.0, float(p["morale"]) - 3.0)
+		EventBus.inventory_changed.emit()
+		EventBus.people_changed.emit()
+		add_log("Облава патруля: изъято %.0f материалов и товар. Свет в лаборатории погас." % lost, "warn")
+		return
 	if randi() % 11 != 0:
 		return
 	var roll := randi() % 5
@@ -245,6 +306,389 @@ func _maybe_event() -> void:
 			add_resource("materials", 6.0)
 		4:
 			add_log("Лампа в коридоре мигает. Марта обещала посмотреть.", "hint")
+
+
+# ---------------------------------------------------------------------------
+# Погода и сутки
+# ---------------------------------------------------------------------------
+func weather_name() -> String:
+	match weather:
+		"clear":
+			return "ЯСНО"
+		"overcast":
+			return "ОБЛАЧНО"
+		"rain":
+			return "ДОЖДЬ"
+		"storm":
+			return "ГРОЗА"
+		"fog":
+			return "ТУМАН"
+		"snow":
+			return "СНЕГ"
+	return "ЯСНО"
+
+
+func weather_is_night() -> bool:
+	return hour < 6 or hour >= 21
+
+
+func weather_visibility() -> float:
+	match weather:
+		"fog":
+			return 0.45
+		"storm":
+			return 0.55
+		"rain":
+			return 0.72
+		"snow":
+			return 0.65
+		"overcast":
+			return 0.86
+	return 1.0
+
+
+## Погода меняется не каждый час: иначе мир дёргается. Раз в 4 часа с шансом.
+func _tick_weather() -> void:
+	if hour % 4 != 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var roll := rng.randi_range(0, 99)
+	var old := weather
+	if day >= 12 and rng.randi_range(0, 4) == 0:
+		weather = "snow"
+	elif roll < 42:
+		weather = "clear"
+	elif roll < 66:
+		weather = "overcast"
+	elif roll < 82:
+		weather = "rain"
+	elif roll < 92:
+		weather = "fog"
+	else:
+		weather = "storm"
+	var base := 12.0
+	match weather:
+		"snow":
+			base = -6.0
+		"storm":
+			base = 7.0
+		"rain":
+			base = 8.0
+		"fog":
+			base = 4.0
+		"clear":
+			base = 16.0
+	temperature = base + sin(float(hour) / 24.0 * TAU) * 4.0
+	if old != weather:
+		add_log("Погода сменилась: %s, %.0f°C." % [weather_name(), temperature], "hint")
+
+
+# ---------------------------------------------------------------------------
+# Инвентарь
+# ---------------------------------------------------------------------------
+func _count_in(bag: Dictionary, id: String) -> int:
+	return int(bag.get(id, 0))
+
+
+func _put(bag: Dictionary, id: String, amount: int) -> void:
+	var total := _count_in(bag, id) + amount
+	if total <= 0:
+		bag.erase(id)
+	else:
+		bag[id] = total
+
+
+func carried_weight() -> float:
+	var total := 0.0
+	for id in carried_items:
+		total += ItemDB.item_weight(str(id)) * int(carried_items[id])
+	return total
+
+
+func stash_weight() -> float:
+	var total := 0.0
+	for id in stash:
+		total += ItemDB.item_weight(str(id)) * int(stash[id])
+	return total
+
+
+func item_count(id: String, bag := "stash") -> int:
+	if bag == "carry":
+		return _count_in(carried_items, id)
+	return _count_in(stash, id)
+
+
+func stash_add(id: String, amount := 1) -> void:
+	if amount <= 0:
+		return
+	_put(stash, id, amount)
+	EventBus.inventory_changed.emit()
+
+
+func stash_remove(id: String, amount := 1) -> bool:
+	if _count_in(stash, id) < amount:
+		return false
+	_put(stash, id, -amount)
+	EventBus.inventory_changed.emit()
+	return true
+
+
+## Кладёт предмет в рюкзак с учётом веса. Возвращает, сколько реально влезло.
+func carry_add(id: String, amount := 1) -> int:
+	if amount <= 0 or not ItemDB.has_item(id):
+		return 0
+	var w := ItemDB.item_weight(id)
+	var free := BAG_CAPACITY - carried_weight()
+	var fit := amount
+	if w > 0.001:
+		fit = mini(amount, int(floor(free / w + 0.0001)))
+	if fit <= 0:
+		return 0
+	_put(carried_items, id, fit)
+	EventBus.inventory_changed.emit()
+	return fit
+
+
+func carry_remove(id: String, amount := 1) -> bool:
+	if _count_in(carried_items, id) < amount:
+		return false
+	_put(carried_items, id, -amount)
+	EventBus.inventory_changed.emit()
+	return true
+
+
+func move_to_carry(id: String, amount := 1) -> int:
+	if _count_in(stash, id) <= 0:
+		return 0
+	var can := mini(amount, _count_in(stash, id))
+	var taken := carry_add(id, can)
+	if taken > 0:
+		_put(stash, id, -taken)
+		EventBus.inventory_changed.emit()
+	return taken
+
+
+func move_to_stash(id: String, amount := 1) -> int:
+	if _count_in(carried_items, id) <= 0:
+		return 0
+	var can := mini(amount, _count_in(carried_items, id))
+	_put(carried_items, id, -can)
+	_put(stash, id, can)
+	EventBus.inventory_changed.emit()
+	return can
+
+
+func commit_carry() -> void:
+	for id in carried_items:
+		_put(stash, str(id), int(carried_items[id]))
+	carried_items.clear()
+	EventBus.inventory_changed.emit()
+
+
+func clear_carry() -> void:
+	carried_items.clear()
+	EventBus.inventory_changed.emit()
+
+
+func equipment_item(slot := "weapon") -> Dictionary:
+	return ItemDB.get_item(str(equipment.get(slot, "")))
+
+
+func equip_item(id: String) -> bool:
+	var def := ItemDB.get_item(id)
+	var kind := str(def.get("kind", ""))
+	if kind != "weapon" and kind != "armor":
+		return false
+	if _count_in(stash, id) <= 0 and _count_in(carried_items, id) <= 0:
+		return false
+	equipment["weapon" if kind == "weapon" else "armor"] = id
+	EventBus.inventory_changed.emit()
+	add_log("Экипировано: %s." % ItemDB.item_name(id), "good")
+	return true
+
+
+## Использовать расходник. Возвращает true, если предмет сработал.
+func use_item(id: String, from_carry := false) -> bool:
+	var bag := carried_items if from_carry else stash
+	if _count_in(bag, id) <= 0:
+		return false
+	var def := ItemDB.get_item(id)
+	var used := false
+	if def.has("heal"):
+		player_state["health"] = minf(100.0, player_health() + float(def["heal"]))
+		used = true
+	if def.has("food"):
+		add_resource("food", float(def["food"]))
+		used = true
+	if def.has("water"):
+		add_resource("water", float(def["water"]))
+		used = true
+	if def.has("ammo"):
+		add_player_ammo(int(def["ammo"]))
+		used = true
+	if def.has("pet_food") and bool(pet.get("adopted", false)):
+		pet["hunger"] = maxf(0.0, float(pet.get("hunger", 50.0)) - float(def["pet_food"]))
+		pet["loyalty"] = minf(100.0, float(pet.get("loyalty", 50.0)) + 6.0)
+		used = true
+		EventBus.pet_changed.emit()
+	if used:
+		_put(bag, id, -1)
+		EventBus.inventory_changed.emit()
+		EventBus.resources_changed.emit(resources)
+	return used
+
+
+# ---------------------------------------------------------------------------
+# Питомец
+# ---------------------------------------------------------------------------
+func pet_name() -> String:
+	return str(pet.get("name", "Ржавый"))
+
+
+func pet_bonus() -> float:
+	if not bool(pet.get("adopted", false)) or not bool(pet.get("alive", true)):
+		return 0.0
+	if float(pet.get("hunger", 0.0)) >= 85.0:
+		return 0.0
+	return 0.05 + 0.05 * (float(pet.get("loyalty", 0.0)) / 100.0)
+
+
+func _tick_pet() -> void:
+	if not bool(pet.get("adopted", false)) or not bool(pet.get("alive", true)):
+		return
+	pet["hunger"] = minf(100.0, float(pet.get("hunger", 30.0)) + 1.2)
+	if float(pet["hunger"]) >= 85.0:
+		pet["loyalty"] = maxf(0.0, float(pet.get("loyalty", 50.0)) - 0.8)
+	elif float(pet["hunger"]) < 40.0:
+		pet["loyalty"] = minf(100.0, float(pet.get("loyalty", 50.0)) + 0.25)
+	EventBus.pet_changed.emit()
+
+
+func feed_pet() -> bool:
+	if not bool(pet.get("adopted", false)):
+		return false
+	if use_item("pet_food", false):
+		add_log("%s накормлен." % pet_name(), "good")
+		return true
+	if use_item("pet_food", true):
+		add_log("%s накормлен." % pet_name(), "good")
+		return true
+	add_log("Нет корма для питомца.", "warn")
+	return false
+
+
+# ---------------------------------------------------------------------------
+# Ферма и подпольная химия
+# ---------------------------------------------------------------------------
+func farm_plot(index: int) -> Dictionary:
+	var plots: Array = farm.get("plots", [])
+	if index < 0 or index >= plots.size():
+		return {}
+	return plots[index]
+
+
+func plant_plot(index: int) -> bool:
+	var plot := farm_plot(index)
+	if plot.is_empty():
+		return false
+	if str(plot.get("state", "")) != "empty":
+		return false
+	if not stash_remove("seeds", 1):
+		add_log("Нужны семена, чтобы засеять грядку.", "warn")
+		return false
+	if not spend({"water": 2}):
+		stash_add("seeds", 1)
+		add_log("Нужна вода для полива.", "warn")
+		return false
+	plot["state"] = "growing"
+	plot["growth"] = 0.0
+	EventBus.farm_changed.emit()
+	add_log("Грядка %d засеяна." % (index + 1), "good")
+	return true
+
+
+func harvest_plot(index: int) -> bool:
+	var plot := farm_plot(index)
+	if plot.is_empty() or str(plot.get("state", "")) != "ready":
+		return false
+	plot["state"] = "empty"
+	plot["growth"] = 0.0
+	add_resource("food", 10.0)
+	stash_add("seeds", 1)
+	EventBus.resources_changed.emit(resources)
+	EventBus.farm_changed.emit()
+	add_log("С грядки %d собран урожай: +10 еды." % (index + 1), "good")
+	return true
+
+
+func start_chem_batch() -> bool:
+	if bool(farm.get("chem_active", false)):
+		return false
+	if not stash_remove("chem_base", 2):
+		add_log("Нужна химическая основа.", "warn")
+		return false
+	if not spend({"components": 1}):
+		stash_add("chem_base", 2)
+		add_log("Нужны компоненты для партии.", "warn")
+		return false
+	farm["chem_active"] = true
+	farm["chem_progress"] = 0.0
+	farm["chem_ready"] = false
+	EventBus.farm_changed.emit()
+	add_log("Подпольная партия запущена. Дым и риск.", "warn")
+	return true
+
+
+func collect_chem_batch() -> bool:
+	if not bool(farm.get("chem_ready", false)):
+		return false
+	farm["chem_ready"] = false
+	farm["chem_active"] = false
+	farm["chem_progress"] = 0.0
+	farm["heat"] = clampi(int(farm.get("heat", 0)) + 12, 0, 100)
+	stash_add("stimulant", 1)
+	EventBus.farm_changed.emit()
+	add_log("Партия собрана. Товар на складе, внимание патруля растёт.", "warn")
+	if int(farm["heat"]) >= 70:
+		add_log("Патруль интересуется депо. Пора залечь на дно.", "warn")
+	return true
+
+
+func sell_stimulant() -> bool:
+	if not stash_remove("stimulant", 1):
+		add_log("Нечего продавать.", "warn")
+		return false
+	add_resource("materials", 40.0)
+	farm["heat"] = clampi(int(farm.get("heat", 0)) + 4, 0, 100)
+	EventBus.resources_changed.emit(resources)
+	EventBus.farm_changed.emit()
+	add_log("Стимулятор ушёл за 40 материалов.", "good")
+	return true
+
+
+func _tick_farm() -> void:
+	var plots: Array = farm.get("plots", [])
+	var growth_step := 1.0
+	if weather == "rain":
+		growth_step = 1.35
+	elif weather == "snow":
+		growth_step = 0.55
+	elif weather == "storm":
+		growth_step = 0.75
+	for plot in plots:
+		if str(plot.get("state", "")) == "growing":
+			plot["growth"] = float(plot.get("growth", 0.0)) + growth_step
+			if float(plot["growth"]) >= FARM_GROW_HOURS:
+				plot["state"] = "ready"
+	if bool(farm.get("chem_active", false)):
+		farm["chem_progress"] = float(farm.get("chem_progress", 0.0)) + 1.0
+		if float(farm["chem_progress"]) >= CHEM_BATCH_HOURS:
+			farm["chem_active"] = false
+			farm["chem_ready"] = true
+	if int(farm.get("heat", 0)) > 0:
+		farm["heat"] = maxi(0, int(farm["heat"]) - 1)
+	EventBus.farm_changed.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -337,6 +781,24 @@ func upgrade_module(id: String) -> bool:
 	m["condition"] = 1.0
 	add_log("%s улучшен до уровня %d." % [def["name"], level + 1], "good")
 	EventBus.modules_changed.emit()
+	return true
+
+
+func repair_train() -> bool:
+	if not spend({"materials": 8}):
+		add_log("Не хватает материалов на ремонт состава.", "warn")
+		return false
+	train["condition"] = minf(100.0, float(train.get("condition", 0.0)) + 18.0)
+	EventBus.log_added.emit("Состав отремонтирован: %d%%." % int(train["condition"]), "good")
+	return true
+
+
+func fuel_train() -> bool:
+	if not spend({"materials": 5}):
+		add_log("Не хватает материалов на топливо.", "warn")
+		return false
+	train["fuel"] = minf(100.0, float(train.get("fuel", 0.0)) + 25.0)
+	EventBus.log_added.emit("Бак состава: %d%%." % int(train["fuel"]), "good")
 	return true
 
 
@@ -637,9 +1099,11 @@ func add_log(text: String, kind := "info") -> void:
 func snapshot_dict() -> Dictionary:
 	var d := to_dict()
 	d.erase("log_lines")
-	# Здоровье, патроны и рюкзак — личные. Хозяин не должен перезаписывать
-	# ими состояние гостя.
+	# Здоровье, патроны, рюкзак и снаряжение — личные. Хозяин не должен
+	# перезаписывать ими состояние гостя.
 	d.erase("player_state")
+	d.erase("carried_items")
+	d.erase("equipment")
 	return d
 
 
@@ -647,8 +1111,12 @@ func snapshot_dict() -> Dictionary:
 ## а личные здоровье/патроны сохраняются локальными.
 func apply_snapshot(data: Dictionary) -> void:
 	var personal := player_state.duplicate(true)
+	var personal_carry := carried_items.duplicate(true)
+	var personal_equipment := equipment.duplicate(true)
 	from_dict(data)
 	player_state = personal
+	carried_items = personal_carry
+	equipment = personal_equipment
 	sim_enabled = false
 	is_running = false
 
@@ -666,6 +1134,13 @@ func to_dict() -> Dictionary:
 		"log_lines": log_lines.duplicate(true),
 		"flags": flags.duplicate(true),
 		"player_state": player_state.duplicate(true),
+		"stash": stash.duplicate(true),
+		"carried_items": carried_items.duplicate(true),
+		"equipment": equipment.duplicate(true),
+		"weather": weather,
+		"temperature": temperature,
+		"pet": pet.duplicate(true),
+		"farm": farm.duplicate(true),
 	}
 
 
@@ -681,6 +1156,12 @@ func from_dict(data: Dictionary) -> void:
 	tasks = data.get("tasks", []).duplicate(true)
 	completed_tasks = data.get("completed_tasks", []).duplicate(true)
 	train = data.get("train", {}).duplicate(true)
+	if not train.has("condition"):
+		train["condition"] = 92.0
+	if not train.has("fuel"):
+		train["fuel"] = 70.0
+	if not train.has("name"):
+		train["name"] = "«Гвоздь»"
 	log_lines = data.get("log_lines", []).duplicate(true)
 	flags = data.get("flags", {}).duplicate(true)
 	var ps: Dictionary = data.get("player_state", {})
@@ -689,6 +1170,25 @@ func from_dict(data: Dictionary) -> void:
 		"ammo": clampi(int(ps.get("ammo", PLAYER_MAG)), 0, PLAYER_MAG),
 		"reserve": clampi(int(ps.get("reserve", 72)), 0, PLAYER_MAX_RESERVE),
 	}
+	stash = data.get("stash", {}).duplicate(true)
+	carried_items = data.get("carried_items", {}).duplicate(true)
+	equipment = data.get("equipment", {"weapon": "weapon_rifle", "armor": ""}).duplicate(true)
+	weather = str(data.get("weather", "clear"))
+	temperature = float(data.get("temperature", 14.0))
+	pet = data.get("pet", {
+		"name": "Ржавый", "species": "dog", "adopted": true,
+		"hunger": 45.0, "loyalty": 65.0, "alive": true,
+	}).duplicate(true)
+	farm = data.get("farm", {}).duplicate(true)
+	if not farm.has("plots") or (farm["plots"] as Array).is_empty():
+		farm["plots"] = [
+			{"state": "empty", "growth": 0.0},
+			{"state": "empty", "growth": 0.0},
+			{"state": "empty", "growth": 0.0},
+		]
+	for key in ["chem_progress", "chem_active", "chem_ready", "heat"]:
+		if not farm.has(key):
+			farm[key] = 0.0 if key == "chem_progress" else false if key.begins_with("chem") else 0
 	# обратная совместимость: гарантируем поля
 	for id in DataDB.MODULES:
 		if not modules.has(id):

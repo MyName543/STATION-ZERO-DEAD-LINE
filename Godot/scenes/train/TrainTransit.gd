@@ -8,6 +8,7 @@ signal cancelled
 const LOCO := preload("res://assets/models/train/locomotive.glb")
 const WAGON := preload("res://assets/models/train/wagon_living.glb")
 const RAIL := preload("res://assets/models/rail_12m.glb")
+const AtmosphereScript := preload("res://scripts/world/Atmosphere.gd")
 
 var route: Dictionary = {}
 var task_id := ""
@@ -258,6 +259,10 @@ func _build_world() -> void:
 		"Впереди — знак ограничения скорости. Машинист не сбавляет.",
 		"Огни станции показались в дымке." if route.get("risk", 1) < 3 else "Впереди — зона помех. Компас врёт.",
 	]
+
+	var atmosphere := AtmosphereScript.new()
+	atmosphere.follow_node = train
+	add_child(atmosphere)
 
 
 # ---------------------------------------------------------------------------

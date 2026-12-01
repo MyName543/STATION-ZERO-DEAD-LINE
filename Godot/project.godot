@@ -6,7 +6,7 @@ config_version=5
 
 config/name="STATION ZERO: DEAD LINE"
 config/description="Постапокалиптический симулятор управления бункером-депо и бронепоездом."
-config/version="0.1.7"
+config/version="0.1.8"
 run/main_scene="res://scenes/Boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.svg"
@@ -19,6 +19,7 @@ boot_splash/use_filter=true
 [autoload]
 
 DataDB="*res://autoload/DataDB.gd"
+ItemDB="*res://autoload/ItemDB.gd"
 EventBus="*res://autoload/EventBus.gd"
 GameState="*res://autoload/GameState.gd"
 SaveSystem="*res://autoload/SaveSystem.gd"

@@ -28,10 +28,13 @@ const BUCKET := "station-zero-coop"
 ## поэтому полезные данные держим заметно ниже лимита.
 const RTC_CHUNK := 1000
 const LOOPBACK_PORT := 31255
+const DIRECT_PORT := 31257
 const HANDSHAKE_RETRY := 0.7
 
 var state: S = S.OFF
 var loopback := false
+var direct := false
+var _platform_ready := false
 var my_id := ""
 var peer_id := ""
 var my_name := "Начальник"
@@ -138,7 +141,76 @@ func is_session_connected() -> bool:
 
 
 func is_hosting() -> bool:
-	return loopback or (is_session_connected() and _lobby != null and _lobby.is_owner())
+	return loopback or direct or (is_session_connected() and _lobby != null and _lobby.is_owner())
+
+
+## Прямое подключение по IP: не требует лобби EOS и работает в локальной сети
+## или через Radmin/ZeroTier. Это запасной путь, когда Lobby в продукте Epic
+## ещё не разрешён (AccessDenied при создании лобби).
+func host_direct(display_name: String, port := DIRECT_PORT) -> bool:
+	my_name = display_name
+	loopback = false
+	direct = true
+	_reset_session()
+	direct = true
+	_enet = ENetConnection.new()
+	var err := _enet.create_host_bound("*", port, 2)
+	if err != OK:
+		last_error = "Не удалось открыть порт %d." % port
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
+	my_id = "host"
+	lobby_code = "%s:%d" % [_local_ip(), port]
+	state = S.HOSTING
+	code_generated.emit(lobby_code)
+	_log("Прямой сеанс: %s" % lobby_code)
+	return true
+
+
+func join_direct(code: String, display_name: String) -> bool:
+	my_name = display_name
+	loopback = false
+	direct = true
+	var clean := code.strip_edges()
+	if not clean.contains(":"):
+		last_error = "Нужен адрес вида 192.168.1.10:31257."
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
+	var host := clean.get_slice(":", 0)
+	var port := clean.get_slice(":", 1).to_int()
+	if host == "" or port <= 0:
+		last_error = "Некорректный адрес сеанса."
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
+	_reset_session()
+	direct = true
+	_enet = ENetConnection.new()
+	_enet.create_host()
+	my_id = "guest"
+	_enet_peer = _enet.connect_to_host(host, port, 1)
+	if _enet_peer == null:
+		last_error = "Не удалось подключиться к %s." % clean
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
+	state = S.JOINING
+	_handshake_cd = 0.0
+	session_state_changed.emit()
+	_log("Прямое подключение к %s..." % clean)
+	return true
+
+
+func _local_ip() -> String:
+	for addr in IP.get_local_addresses():
+		if addr.contains(":"):
+			continue
+		if addr.begins_with("127.") or addr.begins_with("169.254."):
+			continue
+		return addr
+	return "127.0.0.1"
 
 
 ## Проходит инициализацию EOS и анонимный вход. Возвращает true, когда
@@ -174,6 +246,7 @@ func ensure_ready() -> bool:
 	creds.encryption_key = str(_creds.get("encryption_key", ""))
 
 	var setup_ok := await HPlatform.setup_eos_async(creds)
+	_platform_ready = setup_ok
 	if not setup_ok:
 		state = S.ERROR
 		last_error = "EOS: не удалось инициализировать платформу. Проверьте ключи продукта."
@@ -205,6 +278,7 @@ func ensure_ready() -> bool:
 ## Хост: создаёт лобби EOS (или слушает ENet в loopback) и показывает код.
 func host_session(display_name: String) -> bool:
 	my_name = display_name
+	direct = false
 	if not await ensure_ready():
 		return false
 	_reset_session()
@@ -236,9 +310,18 @@ func host_session(display_name: String) -> bool:
 	# Без этого флага в RTC-комнате не поднимается data channel, и лобби
 	# синхронизирует только состав, но не сообщения игры.
 	opts.local_rtc_options = HLobbies.local_rtc_options
-	var lobby := await HLobbies.create_lobby_async(opts)
+	var lobby: HLobby = null
+	# Разные политики лобби: иногда PublicAdvertised закрыт политикой
+	# продукта, а JoinViaPresence/InviteOnly разрешены.
+	for permission in [EOS.Lobby.LobbyPermissionLevel.PublicAdvertised,
+			EOS.Lobby.LobbyPermissionLevel.JoinViaPresence,
+			EOS.Lobby.LobbyPermissionLevel.InviteOnly]:
+		opts.permission_level = permission
+		lobby = await HLobbies.create_lobby_async(opts)
+		if lobby != null and lobby.is_valid():
+			break
 	if lobby == null or not lobby.is_valid():
-		last_error = "EOS: не удалось создать лобби. Проверьте интернет и настройки продукта."
+		last_error = "EOS: не удалось создать лобби (AccessDenied). Включите Lobby в Client Policy продукта или используйте прямое подключение по IP."
 		state = S.ERROR
 		session_state_changed.emit()
 		_log(last_error)
@@ -260,6 +343,7 @@ func host_session(display_name: String) -> bool:
 ## Гость: подключается по коду сеанса.
 func join_session(code: String, display_name: String) -> bool:
 	my_name = display_name
+	direct = false
 	var clean := code.strip_edges()
 	if clean == "":
 		join_result.emit(false, "Введите код сеанса.")
@@ -312,7 +396,7 @@ func join_session(code: String, display_name: String) -> bool:
 ## RTC-комната поднимается асинхронно уже после создания/входа в лобби.
 ## Пока data channel не готов, hello уйдёт в пустоту — поэтому ждём.
 func _await_rtc_room(timeout := 6.0) -> bool:
-	if loopback:
+	if loopback or direct:
 		return true
 	if _lobby == null or not _lobby.is_valid():
 		return false
@@ -329,13 +413,21 @@ func _send_hello() -> void:
 	send({"t": "hello", "name": my_name, "id": my_id})
 
 
+func shutdown() -> void:
+	# EOS SDK нельзя останавливать из игрового потока: его runtime в этот
+	# момент ещё обрабатывает колбэки, и shutdown роняет процесс. Просто
+	# отпускаем сеанс; ОС закроет сокеты при выходе.
+	leave_session("")
+
+
 func leave_session(reason := "") -> void:
 	if state == S.OFF:
 		return
 	var was_connected := is_session_connected()
-	if was_connected and not loopback:
+	if was_connected:
 		send({"t": "bye", "reason": reason})
 	_reset_session()
+	direct = false
 	state = S.OFF
 	session_state_changed.emit()
 	if was_connected:
@@ -381,7 +473,7 @@ func send(msg: Dictionary) -> void:
 
 
 func _send_raw(bytes: PackedByteArray) -> void:
-	if loopback or _lobby == null:
+	if loopback or direct or _lobby == null:
 		if _enet_peer != null:
 			# В Godot 4 ENetPacketPeer.put_packet принимает только пакет:
 			# канал и надёжность задаются самим peer/соединением.
@@ -507,7 +599,7 @@ func _process(delta: float) -> void:
 		_handshake_cd -= delta
 		if _handshake_cd <= 0.0:
 			_handshake_cd = HANDSHAKE_RETRY
-			var rtc_ready := loopback or (_lobby != null and _lobby.rtc_room_connected)
+			var rtc_ready := loopback or direct or (_lobby != null and _lobby.rtc_room_connected)
 			if rtc_ready:
 				_send_hello()
 	if _enet == null:

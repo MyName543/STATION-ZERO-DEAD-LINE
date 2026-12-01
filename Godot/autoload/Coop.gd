@@ -14,6 +14,10 @@ signal session_ended(reason: String)
 signal peer_state_changed
 ## Гость: хост прислал смену сцены. Main подписывается и строит ту же сцену.
 signal scene_from_host(scene_name: String, payload: Variant)
+signal city_enter_requested(kind: String)
+signal city_exit_requested
+signal city_train_requested
+signal city_open_requested
 ## Гость просит выезд; хост принимает контракт и ведёт состав.
 signal travel_requested(location_id: String, task_id: String)
 ## Позиция напарника в текущем мире. Main рисует по ней удалённый силуэт.
@@ -124,6 +128,28 @@ func join_start(code: String) -> bool:
 	role = Role.CLIENT
 	GameState.sim_enabled = false
 	var ok := await EOSNet.join_session(code, player_display_name())
+	if not ok:
+		role = Role.OFFLINE
+		GameState.sim_enabled = true
+		peer_state_changed.emit()
+	return ok
+
+
+func host_direct() -> bool:
+	role = Role.HOST
+	GameState.sim_enabled = true
+	var ok := EOSNet.host_direct(player_display_name())
+	if not ok:
+		role = Role.OFFLINE
+		GameState.sim_enabled = true
+		peer_state_changed.emit()
+	return ok
+
+
+func join_direct(code: String) -> bool:
+	role = Role.CLIENT
+	GameState.sim_enabled = false
+	var ok := EOSNet.join_direct(code, player_display_name())
 	if not ok:
 		role = Role.OFFLINE
 		GameState.sim_enabled = true
@@ -326,6 +352,66 @@ func _exec_action(kind: String, data: Variant) -> Dictionary:
 			return {}
 		"npc_heal":
 			GameState.heal_person(str(data.get("pid", "")))
+			return {}
+		"plant":
+			GameState.plant_plot(int(data.get("plot", 0)))
+			return {}
+		"harvest":
+			GameState.harvest_plot(int(data.get("plot", 0)))
+			return {}
+		"chem_start":
+			GameState.start_chem_batch()
+			return {}
+		"chem_collect":
+			GameState.collect_chem_batch()
+			return {}
+		"chem_sell":
+			GameState.sell_stimulant()
+			return {}
+		"pet_feed":
+			GameState.feed_pet()
+			return {}
+		"assign":
+			GameState.assign_person(str(data.get("pid", "")), str(data.get("module", "")))
+			return {}
+		"module_upgrade":
+			GameState.upgrade_module(str(data.get("id", "")))
+			return {}
+		"module_water":
+			GameState.add_resource("energy", -2.0)
+			GameState.add_resource("water", 8.0)
+			return {}
+		"module_heal":
+			if GameState.spend({"medicine": 2}):
+				GameState.heal_player(45.0)
+			return {}
+		"city_enter":
+			city_enter_requested.emit(str(data.get("kind", "warehouse")))
+			return {}
+		"city_exit":
+			city_exit_requested.emit()
+			return {}
+		"city_train":
+			city_train_requested.emit()
+			return {}
+		"city_open":
+			city_open_requested.emit()
+			return {}
+		"train_repair":
+			GameState.repair_train()
+			return {}
+		"train_fuel":
+			GameState.fuel_train()
+			return {}
+		"rest":
+			GameState.advance_hours(4)
+			GameState.player_state["health"] = minf(100.0, GameState.player_health() + 25.0)
+			return {}
+		"cook":
+			if float(GameState.resources.get("food", 0)) >= 2.0:
+				GameState.add_resource("food", -2.0)
+				GameState.add_resource("water", -1.0)
+				GameState.add_resource("medicine", 0.4)
 			return {}
 	return {}
 

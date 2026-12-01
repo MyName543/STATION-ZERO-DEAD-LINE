@@ -34,6 +34,8 @@ func _ready() -> void:
 	Coop.city_exit_requested.connect(_on_guest_city_exit)
 	Coop.city_train_requested.connect(_on_guest_city_train)
 	Coop.city_open_requested.connect(_on_guest_city_open)
+	Coop.board_train_requested.connect(_on_guest_board_train)
+	Coop.train_exit_requested.connect(_on_guest_train_exit)
 	Coop.peer_transform.connect(_on_peer_transform)
 	Coop.peer_state_changed.connect(_on_coop_peer_state)
 	EOSNet.peer_joined.connect(_on_coop_peer_joined)
@@ -1921,7 +1923,7 @@ func _on_quit() -> void:
 func goto_bunker() -> void:
 	var b := _switch(BUNKER)
 	b.travel_requested.connect(_on_travel)
-	b.board_requested.connect(goto_train)
+	b.board_requested.connect(_on_board_request)
 	b.exit_requested.connect(goto_menu)
 	Coop.bind_player(b.get("player") as Node3D)
 	_broadcast_scene("bunker", {})
@@ -1933,7 +1935,7 @@ func goto_train() -> void:
 	var t := _switch(TRAIN_INTERIOR)
 	t.travel_requested.connect(_on_travel)
 	t.city_requested.connect(goto_city)
-	t.exit_requested.connect(goto_bunker)
+	t.exit_requested.connect(_on_train_exit)
 	Coop.bind_player(t.get("player") as Node3D)
 	_broadcast_scene("train", {})
 
@@ -2093,6 +2095,30 @@ func _on_guest_city_open() -> void:
 		goto_city()
 
 
+func _on_board_request() -> void:
+	if Coop.is_client():
+		Coop.player_action("board_train")
+		return
+	goto_train()
+
+
+func _on_train_exit() -> void:
+	if Coop.is_client():
+		Coop.player_action("train_exit")
+		return
+	goto_bunker()
+
+
+func _on_guest_board_train() -> void:
+	if Coop.is_host():
+		goto_train()
+
+
+func _on_guest_train_exit() -> void:
+	if Coop.is_host():
+		goto_bunker()
+
+
 func _on_train_city() -> void:
 	if Coop.is_client():
 		Coop.player_action("city_open")
@@ -2144,7 +2170,7 @@ func _apply_train() -> void:
 	var t := _switch(TRAIN_INTERIOR)
 	t.travel_requested.connect(_on_travel)
 	t.city_requested.connect(_on_train_city)
-	t.exit_requested.connect(goto_bunker)
+	t.exit_requested.connect(_on_train_exit)
 	Coop.bind_player(t.get("player") as Node3D)
 
 

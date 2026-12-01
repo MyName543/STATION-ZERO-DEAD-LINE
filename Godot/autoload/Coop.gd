@@ -18,6 +18,8 @@ signal city_enter_requested(kind: String)
 signal city_exit_requested
 signal city_train_requested
 signal city_open_requested
+signal board_train_requested
+signal train_exit_requested
 ## Гость просит выезд; хост принимает контракт и ведёт состав.
 signal travel_requested(location_id: String, task_id: String)
 ## Позиция напарника в текущем мире. Main рисует по ней удалённый силуэт.
@@ -45,6 +47,10 @@ func _ready() -> void:
 	EventBus.people_changed.connect(func(): _state_dirty = true)
 	EventBus.time_changed.connect(func(_d, _h): _state_dirty = true)
 	EventBus.task_board_changed.connect(func(): _state_dirty = true)
+	EventBus.inventory_changed.connect(func(): _state_dirty = true)
+	EventBus.farm_changed.connect(func(): _state_dirty = true)
+	EventBus.pet_changed.connect(func(): _state_dirty = true)
+	EventBus.weather_changed.connect(func(_w, _t): _state_dirty = true)
 	EventBus.log_added.connect(_on_host_log)
 	EOSNet.peer_joined.connect(_on_peer_joined)
 	EOSNet.peer_left.connect(_on_peer_left)
@@ -397,6 +403,24 @@ func _exec_action(kind: String, data: Variant) -> Dictionary:
 		"city_open":
 			city_open_requested.emit()
 			return {}
+		"board_train":
+			board_train_requested.emit()
+			return {}
+		"train_exit":
+			train_exit_requested.emit()
+			return {}
+		"city_loot":
+			GameState.city_loot(str(data.get("kind", "warehouse")))
+			return {"city_loot": true}
+		"stash_take":
+			var item := str(data.get("id", ""))
+			if GameState.stash_remove(item, 1):
+				return {"item": item}
+			return {}
+		"stash_store":
+			var stored := str(data.get("id", ""))
+			GameState.stash_add(stored, 1)
+			return {}
 		"train_repair":
 			GameState.repair_train()
 			return {}
@@ -425,3 +449,5 @@ func apply_personal_effects(effects: Variant) -> void:
 		GameState.add_player_ammo(int(e["ammo_add"]))
 	if e.has("heal"):
 		GameState.heal_player(float(e["heal"]))
+	if e.has("item"):
+		GameState.carry_add(str(e["item"]), 1)

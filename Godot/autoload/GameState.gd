@@ -667,6 +667,40 @@ func sell_stimulant() -> bool:
 	return true
 
 
+## Общий лут городского здания для кооператива. Локальная сцена тоже
+## использует свои контейнеры, но гость получает добычу только через хоста.
+func city_loot(kind: String) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var table := {
+		"materials": [3, 9, 0.8], "food": [2, 5, 0.45],
+		"medicine": [1, 2, 0.35], "components": [1, 2, 0.3],
+	}
+	match kind:
+		"bank":
+			table["crystals"] = [1, 2, 0.35]
+		"police":
+			table["components"] = [1, 3, 0.6]
+		"gas":
+			table["water"] = [2, 5, 0.5]
+		"shop":
+			table["food"] = [3, 8, 0.7]
+	var gained := {}
+	for id in table:
+		var spec: Array = table[id]
+		if rng.randf() <= float(spec[2]):
+			var amount := rng.randi_range(int(spec[0]), int(spec[1]))
+			add_resource(id, float(amount))
+			gained[id] = amount
+	var special := ItemDB.roll_special({"risk": 2 if kind in ["bank", "police"] else 1})
+	if not special.is_empty():
+		stash_add(str(special["id"]), int(special.get("count", 1)))
+		gained[str(special["id"])] = 1
+	EventBus.resources_changed.emit(resources)
+	EventBus.inventory_changed.emit()
+	return gained
+
+
 func _tick_farm() -> void:
 	var plots: Array = farm.get("plots", [])
 	var growth_step := 1.0

@@ -335,6 +335,12 @@ func _search(node: Node3D, it: Interactable, table: Dictionary) -> void:
 		return
 	node.set_meta("searched", true)
 	_searched += 1
+	if Coop.is_client():
+		Coop.player_action("city_loot", {"kind": kind})
+		it.remove_from_group("interactable")
+		it.prompt = ""
+		_show_toast("Хозяин обыскал контейнер. Добыча придёт в общий мир.")
+		return
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var parts: Array[String] = []

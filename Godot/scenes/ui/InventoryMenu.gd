@@ -260,6 +260,9 @@ func _fill_pet() -> void:
 func _on_action(id: String, action: String, from_carry: bool) -> void:
 	match action:
 		"use":
+			if Coop.is_client() and not from_carry:
+				_set_status("Общий склад ведёт хозяин. Возьми предмет в рюкзак.", UITheme.AMBER)
+				return
 			if GameState.use_item(id, from_carry):
 				var fighter = get_tree().get_first_node_in_group("player")
 				if fighter != null:
@@ -270,6 +273,9 @@ func _on_action(id: String, action: String, from_carry: bool) -> void:
 			else:
 				_set_status("Предмет не сработал.", UITheme.RED)
 		"equip":
+			if Coop.is_client() and not from_carry:
+				_set_status("Сначала возьми предмет из общего склада в рюкзак.", UITheme.AMBER)
+				return
 			if GameState.equip_item(id):
 				var equipper = get_tree().get_first_node_in_group("player")
 				if equipper != null and equipper.has_method("apply_equipment"):
@@ -278,10 +284,19 @@ func _on_action(id: String, action: String, from_carry: bool) -> void:
 			else:
 				_set_status("Нельзя надеть этот предмет.", UITheme.RED)
 		"take":
+			if Coop.is_client():
+				Coop.player_action("stash_take", {"id": id})
+				_set_status("Запрос на предмет отправлен хозяину.", UITheme.AMBER)
+				return
 			var got := GameState.move_to_carry(id, 1)
 			_set_status("В рюкзак: %d." % got if got > 0 else "Рюкзак полон.", 
 				UITheme.GREEN if got > 0 else UITheme.AMBER)
 		"store":
+			if Coop.is_client():
+				if GameState.carry_remove(id, 1):
+					Coop.player_action("stash_store", {"id": id})
+					_set_status("Предмет отправлен на общий склад.", UITheme.GREEN)
+				return
 			var put := GameState.move_to_stash(id, 1)
 			_set_status("На склад: %d." % put if put > 0 else "Нечего убирать.", UITheme.GREEN)
 		"drop":

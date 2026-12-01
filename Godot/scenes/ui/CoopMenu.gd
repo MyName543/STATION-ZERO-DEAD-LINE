@@ -39,13 +39,6 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_refresh()
 	set_process(true)
-	call_deferred("_warm_eos")
-
-
-func _warm_eos() -> void:
-	if EOSNet.state == EOSNet.S.OFF and EOSNet.credentials_ok():
-		await EOSNet.ensure_ready()
-		_refresh()
 
 
 func _process(delta: float) -> void:
@@ -94,6 +87,10 @@ func _build() -> void:
 	hv.add_child(title)
 	hv.add_child(UITheme.dim_label("EPIC ONLINE SERVICES  ·  ДВА ЧЕЛОВЕКА В ОДНОМ БУНКЕРЕ", 11))
 	head.add_child(hv)
+	var help := UITheme.small_button("ПОЧЕМУ EOS?")
+	help.custom_minimum_size = Vector2(124, 34)
+	help.pressed.connect(_show_eos_help)
+	head.add_child(help)
 	var close := UITheme.button("ЗАКРЫТЬ", false, 34)
 	close.custom_minimum_size = Vector2(120, 34)
 	close.pressed.connect(_close)
@@ -350,7 +347,7 @@ func _refresh() -> void:
 
 	match EOSNet.state:
 		EOSNet.S.OFF:
-			_set_status("СЕТЬ ВЫКЛЮЧЕНА", "Создайте сеанс или войдите по коду.", UITheme.DIM)
+			_set_status("EOS НЕ АКТИВЕН", "Создайте сеанс EOS или используйте прямое подключение по IP ниже.", UITheme.DIM)
 		EOSNet.S.NO_CREDS:
 			_set_status("НЕТ КЛЮЧЕЙ EPIC", "Заполните data/eos_config.json и перезапустите игру.", UITheme.AMBER)
 		EOSNet.S.INITIALIZING, EOSNet.S.LOGGING_IN:
@@ -370,6 +367,28 @@ func _refresh() -> void:
 			_set_status("ОШИБКА СЕТИ", EOSNet.last_error, UITheme.RED)
 		_:
 			_set_status("СЕТЬ", "", UITheme.DIM)
+
+
+func _show_eos_help() -> void:
+	var d := AcceptDialog.new()
+	d.title = "EOS: AccessDenied при создании лобби"
+	d.dialog_text = """Epic Online Services пускает вас в аккаунт (Device ID), но продукт пока не разрешает создавать лобби.
+
+Что проверить в Epic Dev Portal:
+1. dev.epicgames.com/portal → ваша организация.
+2. Product → Sandbox → Deployment: deployment активен.
+3. Product Settings → Client Policy: включены Lobby и RTC (Lobbies, Sessions, RTC).
+4. Clients: ваш client_id привязан к этой Client Policy.
+5. Перезапустите игру после сохранения настроек.
+
+Пока портал не разрешает Lobby, работает прямое подключение по IP:порту ниже. Оно не использует лобби EOS и проверено тестом --direct-test."""
+	d.ok_button_text = "ПОНЯТНО"
+	d.add_button("ОТКРЫТЬ ПОРТАЛ", true, "portal")
+	d.custom_action.connect(func(action: StringName):
+		if action == &"portal":
+			OS.shell_open("https://dev.epicgames.com/portal/"))
+	add_child(d)
+	d.popup_centered(Vector2i(660, 360))
 
 
 func _set_status(title: String, detail: String, color: Color) -> void:

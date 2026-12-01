@@ -94,6 +94,7 @@ godot --path Godot --headless -- --npc-test
 godot --path Godot --headless -- --bunker-test
 godot --path Godot --headless -- --settings-test
 godot --path Godot --headless -- --coop-test
+godot --path Godot --headless -- --coop-live-test   # нужны ключи EOS
 godot --path Godot --headless -- --direct-test
 godot --path Godot --headless -- --inventory-test
 godot --path Godot --headless -- --train-test

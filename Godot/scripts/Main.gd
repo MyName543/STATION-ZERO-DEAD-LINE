@@ -52,6 +52,12 @@ func _ready() -> void:
 	if args.has("--coop-live-test"):
 		_run_coop_live_test()
 		return
+	if args.has("--coop-host-hold"):
+		_run_coop_host_hold()
+		return
+	if args.has("--coop-guest-live"):
+		_run_coop_guest_live(args)
+		return
 	if args.has("--coop-test"):
 		_run_coop_test()
 		return
@@ -325,6 +331,75 @@ func _run_coop_live_test() -> void:
 	Coop.end_session("test")
 	await get_tree().create_timer(0.5).timeout
 	get_tree().quit(0 if ok else 1)
+
+
+## Хост для проверки настоящего EOS-подключения двумя процессами.
+## Код лобби пишется в файл из SZ_COOP_CODE_PATH и живёт до подключения гостя.
+func _run_coop_host_hold() -> void:
+	GameState.start_new_game()
+	var ok: bool = await Coop.host_start()
+	var path := OS.get_environment("SZ_COOP_CODE_PATH")
+	if path == "":
+		path = OS.get_environment("TEMP").path_join("sz_coop_code.txt")
+	if ok:
+		DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+		var f := FileAccess.open(path, FileAccess.WRITE)
+		if f != null:
+			f.store_string(EOSNet.lobby_code)
+			f.close()
+		print("COOP HOST: code=%s file=%s" % [EOSNet.lobby_code, path])
+	else:
+		print("COOP HOST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+		get_tree().quit(1)
+		return
+	var deadline := Time.get_ticks_msec() + 90000
+	while Time.get_ticks_msec() < deadline:
+		if EOSNet.is_session_connected():
+			print("COOP HOST: CONNECTED peer=%s" % EOSNet.peer_name)
+			Coop.end_session("test")
+			await get_tree().create_timer(0.5).timeout
+			get_tree().quit(0)
+			return
+		await get_tree().create_timer(0.25).timeout
+	print("COOP HOST: TIMEOUT")
+	Coop.end_session("test")
+	get_tree().quit(1)
+
+
+## Гость читает код из SZ_COOP_CODE_PATH и проверяет RTC-подключение.
+func _run_coop_guest_live(args: PackedStringArray) -> void:
+	var path := OS.get_environment("SZ_COOP_CODE_PATH")
+	if path == "":
+		path = OS.get_environment("TEMP").path_join("sz_coop_code.txt")
+	var code := ""
+	var deadline_file := Time.get_ticks_msec() + 45000
+	while Time.get_ticks_msec() < deadline_file and code == "":
+		if FileAccess.file_exists(path):
+			code = FileAccess.get_file_as_string(path).strip_edges()
+		if code == "":
+			await get_tree().create_timer(0.25).timeout
+	if code == "":
+		print("COOP GUEST: FAIL no code file")
+		get_tree().quit(1)
+		return
+	GameState.start_new_game()
+	var ok: bool = await Coop.join_start(code)
+	if not ok:
+		print("COOP GUEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+		get_tree().quit(1)
+		return
+	var deadline := Time.get_ticks_msec() + 60000
+	while Time.get_ticks_msec() < deadline:
+		if EOSNet.is_session_connected():
+			print("COOP GUEST: CONNECTED peer=%s" % EOSNet.peer_name)
+			Coop.end_session("test")
+			await get_tree().create_timer(0.5).timeout
+			get_tree().quit(0)
+			return
+		await get_tree().create_timer(0.25).timeout
+	print("COOP GUEST: TIMEOUT state=%d" % int(EOSNet.state))
+	Coop.end_session("test")
+	get_tree().quit(1)
 
 
 func _run_train_test() -> void:

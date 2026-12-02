@@ -33,6 +33,8 @@ const P2P_CHUNK := 500
 const LOOPBACK_PORT := 31255
 const HANDSHAKE_RETRY := 0.7
 const CODE_ATTR := "STATION_CODE"
+const VERSION_ATTR := "STATION_VERSION"
+const P2P_ATTR := "STATION_P2P"
 const FRIEND_CODE_LEN := 5
 const FRIEND_ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ"
 
@@ -46,6 +48,8 @@ var _p2p_peer = null
 var _p2p_connected := false
 var _p2p_wait := 0.0
 var _p2p_warned := false
+var _p2p_host_id := ""
+var _p2p_attempt := 0
 const P2P_SOCKET := "stationzero"
 var last_eos_log := ""
 var my_id := ""
@@ -179,6 +183,10 @@ func _make_friend_code() -> String:
 	for i in FRIEND_CODE_LEN:
 		code += FRIEND_ALPHABET[rng.randi_range(0, FRIEND_ALPHABET.length() - 1)]
 	return code
+
+
+func _game_version() -> String:
+	return str(ProjectSettings.get_setting("application/config/version", "0"))
 
 
 ## Проходит инициализацию EOS и анонимный вход. Возвращает true, когда
@@ -320,21 +328,27 @@ func host_session(display_name: String) -> bool:
 	_lobby = lobby
 	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
 	_lobby.lobby_updated.connect(_on_lobby_updated)
-	# Публичный короткий код, по которому гость найдёт лобби поиском.
-	friend_code = _make_friend_code()
-	_lobby.add_attribute(CODE_ATTR, friend_code, EOS.Lobby.LobbyAttributeVisibility.Public)
-	if not await _lobby.update_async():
-		_log("Не удалось опубликовать короткий код. Оставлен полный ID лобби.")
-		friend_code = ""
-	await main_tick
 	my_id = HAuth.product_user_id
-	lobby_code = friend_code if friend_code != "" else lobby.lobby_id
+	# Сначала поднимаем P2P-сервер, потом публикуем код. Иначе гость может
+	# найти лобби раньше, чем хост готов принимать P2P-подключение.
 	if not _start_p2p_host():
 		last_error = "EOS P2P: не удалось открыть сокет."
 		state = S.ERROR
 		session_state_changed.emit()
 		_log(last_error)
+		_reset_session()
+		state = S.ERROR
 		return false
+	# Публичный короткий код, по которому гость найдёт лобби поиском.
+	friend_code = _make_friend_code()
+	_lobby.add_attribute(CODE_ATTR, friend_code, EOS.Lobby.LobbyAttributeVisibility.Public)
+	_lobby.add_attribute(VERSION_ATTR, _game_version(), EOS.Lobby.LobbyAttributeVisibility.Public)
+	_lobby.add_attribute(P2P_ATTR, "1", EOS.Lobby.LobbyAttributeVisibility.Public)
+	if not await _lobby.update_async():
+		_log("Не удалось опубликовать короткий код. Оставлен полный ID лобби.")
+		friend_code = ""
+	await main_tick
+	lobby_code = friend_code if friend_code != "" else lobby.lobby_id
 	state = S.HOSTING
 	code_generated.emit(lobby_code)
 	_log("Сеанс создан. Код: %s" % lobby_code)
@@ -403,12 +417,48 @@ func join_session(code: String, display_name: String) -> bool:
 	_lobby.lobby_updated.connect(_on_lobby_updated)
 	my_id = HAuth.product_user_id
 	lobby_code = clean
+	var host_version := ""
+	var attr: Variant = _lobby.get_attribute(VERSION_ATTR)
+	if typeof(attr) == TYPE_DICTIONARY and not (attr as Dictionary).is_empty():
+		host_version = str((attr as Dictionary).get("value", ""))
+	var my_version := _game_version()
+	if host_version == "":
+		last_error = "Хост не сообщил версию P2P. Похоже, у хоста старая сборка. Обновите игру у обоих игроков."
+		join_result.emit(false, last_error)
+		state = S.ERROR
+		session_state_changed.emit()
+		_log(last_error)
+		_lobby.leave_async()
+		_lobby = null
+		return false
+	if host_version != my_version:
+		last_error = "Версии не совпадают: хост %s, гость %s. Обновите игру у обоих игроков." % [
+			host_version, my_version]
+		join_result.emit(false, last_error)
+		state = S.ERROR
+		session_state_changed.emit()
+		_log(last_error)
+		_lobby.leave_async()
+		_lobby = null
+		return false
+	var p2p_attr: Variant = _lobby.get_attribute(P2P_ATTR)
+	if typeof(p2p_attr) != TYPE_DICTIONARY or str((p2p_attr as Dictionary).get("value", "")) != "1":
+		last_error = "Хост ещё не открыл EOS P2P-канал. Подождите пару секунд и попробуйте снова."
+		join_result.emit(false, last_error)
+		state = S.ERROR
+		session_state_changed.emit()
+		_log(last_error)
+		_lobby.leave_async()
+		_lobby = null
+		return false
 	var host_id := str(_lobby.owner_product_user_id)
 	if host_id == "":
 		for m in _lobby.members:
 			if str(m.product_user_id) != my_id:
 				host_id = str(m.product_user_id)
 				break
+	_p2p_host_id = host_id
+	_p2p_attempt = 0
 	if not _start_p2p_client(host_id):
 		join_result.emit(false, "EOS P2P: не удалось подключиться к хосту.")
 		state = S.ERROR
@@ -446,6 +496,17 @@ func _start_p2p_client(host_id: String) -> bool:
 	if host_id.strip_edges() == "":
 		_log("EOS P2P: не известен Product User ID хоста.")
 		return false
+	if _p2p_peer != null:
+		if _p2p_peer.peer_connected.is_connected(_on_p2p_peer_connected):
+			_p2p_peer.peer_connected.disconnect(_on_p2p_peer_connected)
+		if _p2p_peer.peer_disconnected.is_connected(_on_p2p_peer_disconnected):
+			_p2p_peer.peer_disconnected.disconnect(_on_p2p_peer_disconnected)
+		_p2p_peer.close()
+		_p2p_peer = null
+	_p2p_connected = false
+	_p2p_wait = 0.0
+	_p2p_warned = false
+	_p2p_host_id = host_id
 	_p2p_peer = EOSGMultiplayerPeer.new()
 	_p2p_peer.set_is_polling(false)
 	_p2p_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
@@ -548,6 +609,8 @@ func _reset_session() -> void:
 	_p2p_connected = false
 	_p2p_wait = 0.0
 	_p2p_warned = false
+	_p2p_host_id = ""
+	_p2p_attempt = 0
 	peer_name = ""
 	peer_id = ""
 	lobby_code = ""
@@ -747,7 +810,14 @@ func _process(delta: float) -> void:
 					and _lobby.members.size() >= 2)
 			if waiting:
 				_p2p_wait += delta
-				if _p2p_wait >= 20.0 and not _p2p_warned:
+				# Гостю даём несколько попыток: ICE иногда не поднимается с
+				# первого раза, особенно после смены сети.
+				if state == S.JOINING and _p2p_attempt < 2 and _p2p_wait >= 8.0:
+					_p2p_attempt += 1
+					_p2p_wait = 0.0
+					_log("EOS P2P: повторная попытка %d/3..." % (_p2p_attempt + 1))
+					_start_p2p_client(_p2p_host_id)
+				elif _p2p_wait >= 20.0 and not _p2p_warned:
 					_p2p_warned = true
 					last_error = "EOS P2P не установил канал за 20 секунд. " \
 						+ "Проверьте сеть и пересоздайте сеанс."

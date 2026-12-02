@@ -5,7 +5,7 @@
 
 Репозиторий: <https://github.com/MyName543/STATION-ZERO-DEAD-LINE>
 
-Текущая версия: **0.1.18** (опубликована в GitHub Releases).
+Текущая версия: **0.1.19** (опубликована в GitHub Releases).
 
 ## Документация
 
@@ -175,11 +175,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.18
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.19
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.18.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.19.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -189,10 +189,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.18 `
-  "Build\releases\StationZero-v0.1.18.zip" `
+gh release create v0.1.19 `
+  "Build\releases\StationZero-v0.1.19.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.18" --notes "Что нового..."
+  --title "STATION ZERO v0.1.19" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в
@@ -254,6 +254,9 @@ gh release create v0.1.18 `
       для короткого кода; игровые сообщения идут через P2P-сокет
       `stationzero`, RTC-комната выключена. Прямое IP-подключение удалено из
       игры: кнопок, адресов и подсказок больше нет.
+- [x] 0.1.19: проверка версий через лобби (старый хост без P2P больше не
+      выглядит как «сеть виновата»), до трёх попыток P2P-подключения.
+      Хост и гость должны быть на 0.1.19.
 - [x] Главное меню переработано: живой шейдерный фон (туман, искры, дыхание
       лампы), действия в панели слева внизу, статус EOS, горячая клавиша Enter.
 - [x] Лаунчер: «Играть» — главная кнопка справа, проверка и обновление

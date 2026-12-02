@@ -18,6 +18,11 @@ const GREEN := Color("#7fa05f")
 const FONT_MAIN := 16
 const FONT_SMALL := 13
 const FONT_TITLE := 30
+const FONT_3D := preload("res://assets/fonts/Inter3D.ttf")
+
+
+static func label3d_font() -> Font:
+	return FONT_3D
 
 
 static func panel_style(bg := PANEL, border := BORDER, radius := 4, border_w := 1) -> StyleBoxFlat:

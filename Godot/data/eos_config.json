@@ -1,7 +1,7 @@
 {
     "_comment":  "Ключи продукта Epic Online Services. Создайте продукт на https://dev.epicgames.com/portal (бесплатно), скопируйте значения и впишите сюда. Эти же поля можно переопределить у игрока в user://eos_config.json. Без ключей EOS не инициализируется — это требование Epic.",
     "product_name":  "STATION ZERO: DEAD LINE",
-    "product_version":  "0.1.7",
+    "product_version":  "0.1.15",
     "product_id":  "",
     "sandbox_id":  "",
     "deployment_id":  "",

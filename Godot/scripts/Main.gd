@@ -20,11 +20,22 @@ var _pending_task := ""
 var _location_id := ""
 var _critic_rows: Array[Dictionary] = []
 var _remote_avatar = null
+var _net_layer: CanvasLayer
+var _net_panel: PanelContainer
+var _net_title: Label
+var _net_detail: Label
+var _net_hide_cd := 0.0
+var _net_tween: Tween
+var _quitting := false
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# Закрытие окна должно успеть сохранить игру и погасить EOS.
+	get_tree().auto_accept_quit = false
 	_build_fade()
+	_build_fps_overlay()
+	_build_net_overlay()
 	GameState.is_running = false
 	_build_fps_overlay()
 	# Кооператив: гость повторяет сцены хоста, оба рисуют силуэт напарника.
@@ -38,6 +49,11 @@ func _ready() -> void:
 	Coop.train_exit_requested.connect(_on_guest_train_exit)
 	Coop.peer_transform.connect(_on_peer_transform)
 	Coop.peer_state_changed.connect(_on_coop_peer_state)
+	Coop.guest_scene_requested.connect(_on_guest_scene_request)
+	Coop.scene_ready_from_guest.connect(_on_guest_scene_ready)
+	Coop.peer_absent.connect(_on_peer_absent)
+	Coop.session_ended.connect(_on_session_ended)
+	Coop.host_died.connect(_on_host_died)
 	EOSNet.peer_joined.connect(_on_coop_peer_joined)
 	var args := OS.get_cmdline_user_args()
 	if args.has("--eos-test"):
@@ -57,6 +73,12 @@ func _ready() -> void:
 		return
 	if args.has("--coop-guest-live"):
 		_run_coop_guest_live(args)
+		return
+	if args.has("--coop-auto-host"):
+		_run_coop_auto_host(args)
+		return
+	if args.has("--coop-auto-guest"):
+		_run_coop_auto_guest(args)
 		return
 	if args.has("--coop-test"):
 		_run_coop_test()
@@ -90,6 +112,10 @@ func _ready() -> void:
 		return
 	if args.has("--shots"):
 		_run_shots()
+		return
+	if args.has("--train"):
+		GameState.start_new_game()
+		goto_train()
 		return
 	if args.has("--city"):
 		GameState.start_new_game()
@@ -139,6 +165,8 @@ func _run_eos_test() -> void:
 	else:
 		print("EOS TEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
 	EOSNet.leave_session("Тест завершён.")
+	await EOSNet.shutdown()
+	await get_tree().create_timer(0.1).timeout
 	get_tree().quit(0 if ok else 1)
 
 
@@ -329,7 +357,7 @@ func _run_coop_live_test() -> void:
 	else:
 		print("COOP LIVE TEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
 	Coop.end_session("test")
-	await get_tree().create_timer(0.5).timeout
+	await EOSNet.shutdown()
 	get_tree().quit(0 if ok else 1)
 
 
@@ -350,6 +378,7 @@ func _run_coop_host_hold() -> void:
 		print("COOP HOST: code=%s file=%s" % [EOSNet.lobby_code, path])
 	else:
 		print("COOP HOST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+		await EOSNet.shutdown()
 		get_tree().quit(1)
 		return
 	var deadline := Time.get_ticks_msec() + 90000
@@ -357,12 +386,13 @@ func _run_coop_host_hold() -> void:
 		if EOSNet.is_session_connected():
 			print("COOP HOST: CONNECTED peer=%s" % EOSNet.peer_name)
 			Coop.end_session("test")
-			await get_tree().create_timer(0.5).timeout
+			await EOSNet.shutdown()
 			get_tree().quit(0)
 			return
 		await get_tree().create_timer(0.25).timeout
 	print("COOP HOST: TIMEOUT")
 	Coop.end_session("test")
+	await EOSNet.shutdown()
 	get_tree().quit(1)
 
 
@@ -386,6 +416,7 @@ func _run_coop_guest_live(args: PackedStringArray) -> void:
 	var ok: bool = await Coop.join_start(code)
 	if not ok:
 		print("COOP GUEST: FAIL state=%d error=%s" % [int(EOSNet.state), EOSNet.last_error])
+		await EOSNet.shutdown()
 		get_tree().quit(1)
 		return
 	var deadline := Time.get_ticks_msec() + 60000
@@ -393,13 +424,238 @@ func _run_coop_guest_live(args: PackedStringArray) -> void:
 		if EOSNet.is_session_connected():
 			print("COOP GUEST: CONNECTED peer=%s" % EOSNet.peer_name)
 			Coop.end_session("test")
-			await get_tree().create_timer(0.5).timeout
+			await EOSNet.shutdown()
 			get_tree().quit(0)
 			return
 		await get_tree().create_timer(0.25).timeout
 	print("COOP GUEST: TIMEOUT state=%d" % int(EOSNet.state))
 	Coop.end_session("test")
+	await EOSNet.shutdown()
 	get_tree().quit(1)
+
+
+## Автоматический хост для воспроизведения «чёрного экрана» гостя:
+## поднимает EOS-сеанс, ждёт подключения, начинает смену и делает скриншоты.
+func _run_coop_auto_host(_args: PackedStringArray) -> void:
+	_debug_window("SZ HOST", 20)
+	print("[COOP] auto host: start host_session")
+	var ok: bool = await Coop.host_start()
+	print("[COOP] auto host: ok=%s code=%s state=%d" % [
+		str(ok), EOSNet.lobby_code, int(EOSNet.state)])
+	if not ok:
+		print("[COOP] auto host: FAIL ", EOSNet.last_error)
+		await EOSNet.shutdown()
+		get_tree().quit(1)
+		return
+	var path := _coop_code_path()
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(EOSNet.lobby_code)
+		f.close()
+	var wait := 0
+	var wait_limit := 0 if _args.has("--join-mid") else 600
+	while not EOSNet.is_session_connected() and wait < wait_limit:
+		await get_tree().create_timer(0.1).timeout
+		wait += 1
+	print("[COOP] auto host: connected=%s peer=%s" % [
+		str(EOSNet.is_session_connected()), EOSNet.peer_name])
+	if Coop.is_host():
+		Coop.start_new_game_together()
+		goto_bunker()
+	if _args.has("--expedition"):
+		await get_tree().create_timer(1.5).timeout
+		_travel_host("sorting_hill", "")
+		await _auto_wait_scene("TrainTransit", 20.0)
+		# В обычной игре игрок жмёт «Выйти на путь»; автотест делает это сам.
+		if current != null and current.has_signal("arrived"):
+			current.emit_signal("arrived")
+		await _auto_wait_scene("Expedition", 15.0)
+		await get_tree().create_timer(3.0).timeout
+		if current != null and current.has_method("debug_search_last"):
+			current.call("debug_search_last")
+		if _args.has("--raid") and current != null and current.has_method("_spawn_raiders"):
+			current.call("_spawn_raiders")
+			var i := 0
+			for r in current.get("_raiders"):
+				if is_instance_valid(r):
+					var a := TAU * float(i) / 4.0
+					r.global_position = current.get("player").global_position \
+						+ Vector3(cos(a) * 9.0, 0.4, sin(a) * 9.0)
+				i += 1
+			# Один рейдер идёт прямо к гостю: проверяем, что ИИ видит напарника.
+			await get_tree().create_timer(2.0).timeout
+			var raiders: Array = current.get("_raiders")
+			if not raiders.is_empty() and is_instance_valid(raiders[raiders.size() - 1]) \
+					and Coop.peer_position.length() > 0.1:
+				(raiders[raiders.size() - 1] as Node3D).global_position = Coop.peer_position + Vector3(1.4, 0.4, 0.0)
+			await get_tree().create_timer(1.2).timeout
+			var avatars := get_tree().get_nodes_in_group("coop_avatar")
+			if OS.has_environment("SZ_COOP_DEBUG"):
+				var tgt := "none"
+				for r in raiders:
+					if is_instance_valid(r) and not r.get("_dead") and r.get("target") != null:
+						tgt = str((r.get("target") as Node).name)
+						break
+				print("[TEST] avatars=%d peer=%s raider_target=%s" % [
+					avatars.size(), str(Coop.peer_position), tgt])
+		if _args.has("--host-death") and current != null:
+			var hp = current.get("player")
+			if hp != null and is_instance_valid(hp):
+				hp.call("take_damage", 500.0)
+		await get_tree().create_timer(5.0).timeout
+		if _args.has("--loot-drop") and current != null and current.has_method("debug_loot_drops"):
+			current.call("debug_loot_drops")
+		await _auto_shots("host", 4)
+		if current != null and current.has_method("debug_force_extract"):
+			current.call("debug_force_extract")
+		await get_tree().create_timer(5.0).timeout
+		await _auto_shots("host", 2)
+	elif _args.has("--city"):
+		await get_tree().create_timer(1.5).timeout
+		goto_city()
+		await _auto_wait_scene("CityHub", 10.0)
+		await get_tree().create_timer(1.0).timeout
+		_goto_city_interior("warehouse")
+		await _auto_wait_scene("CityInterior", 10.0)
+		await get_tree().create_timer(2.0).timeout
+		if current != null and current.has_method("debug_search_last"):
+			current.call("debug_search_last")
+		await get_tree().create_timer(4.0).timeout
+		await _auto_shots("host", 4)
+		if current != null:
+			_on_city_exit()
+		await _auto_wait_scene("CityHub", 10.0)
+		await _auto_shots("host", 2)
+	else:
+		await _auto_shots("host", 10)
+	Coop.end_session("auto test done")
+	await EOSNet.shutdown()
+	get_tree().quit(0)
+
+
+## Автоматический гость: читает код, подключается и делает скриншоты сцены.
+func _run_coop_auto_guest(_args: PackedStringArray) -> void:
+	_debug_window("SZ GUEST", 1320)
+	var code := ""
+	var deadline_file := Time.get_ticks_msec() + 45000
+	while Time.get_ticks_msec() < deadline_file and code == "":
+		var path := _coop_code_path()
+		if FileAccess.file_exists(path):
+			code = FileAccess.get_file_as_string(path).strip_edges()
+		if code == "":
+			await get_tree().create_timer(0.25).timeout
+	if code == "":
+		print("[COOP] auto guest: FAIL no code file")
+		get_tree().quit(1)
+		return
+	print("[COOP] auto guest: joining %s" % code)
+	var ok: bool = await Coop.join_start(code)
+	print("[COOP] auto guest: joined=%s state=%d" % [str(ok), int(EOSNet.state)])
+	if not ok:
+		print("[COOP] auto guest: FAIL ", EOSNet.last_error)
+		await EOSNet.shutdown()
+		get_tree().quit(1)
+		return
+	if _args.has("--expedition"):
+		await _auto_wait_scene("Expedition", 30.0)
+		await get_tree().create_timer(2.5).timeout
+		if current != null and current.has_method("debug_search_first"):
+			current.call("debug_search_first")
+		if current != null and current.has_method("debug_go_extract"):
+			current.call("debug_go_extract")
+		if _args.has("--death"):
+			await get_tree().create_timer(2.0).timeout
+			var p = current.get("player") if current != null else null
+			if p != null and is_instance_valid(p):
+				p.call("take_damage", 500.0)
+			await get_tree().create_timer(3.0).timeout
+			await _auto_shots("guest", 3)
+			if current != null and current.has_method("_leave_to_bunker"):
+				current.call("_leave_to_bunker")
+			await _auto_wait_scene("Bunker", 15.0)
+			await _auto_shots("guest", 3)
+		else:
+			if _args.has("--shoot") and current != null and current.has_method("debug_attack_enemy"):
+				await get_tree().create_timer(1.0).timeout
+				current.call("debug_attack_enemy")
+				await get_tree().create_timer(0.5).timeout
+				current.call("debug_attack_enemy")
+			await _auto_shots("guest", 8)
+			await get_tree().create_timer(4.0).timeout
+			await _auto_shots("guest", 4)
+	elif _args.has("--city"):
+		await _auto_wait_scene("CityHub", 15.0)
+		await _auto_wait_scene("CityInterior", 15.0)
+		await get_tree().create_timer(2.0).timeout
+		if current != null and current.has_method("debug_search_first"):
+			current.call("debug_search_first")
+		await _auto_shots("guest", 6)
+		await _auto_wait_scene("CityHub", 10.0)
+		await _auto_shots("guest", 2)
+	else:
+		await _auto_shots("guest", 14)
+	Coop.end_session("auto test done")
+	await EOSNet.shutdown()
+	get_tree().quit(0)
+
+
+func _coop_code_path() -> String:
+	var path := OS.get_environment("SZ_COOP_CODE_PATH")
+	if path == "":
+		path = OS.get_environment("TEMP").path_join("sz_coop_code.txt")
+	return path
+
+
+## Отладочное окно меньше монитора: два процесса на одной машине не
+## перекрывают друг друга и оба реально рисуют кадр.
+func _debug_window(title: String, x: int) -> void:
+	DisplayServer.window_set_title(title)
+	if DisplayServer.get_name() == "headless":
+		return
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	DisplayServer.window_set_size(Vector2i(1280, 720))
+	DisplayServer.window_set_position(Vector2i(x, 40))
+
+
+func _auto_wait_scene(needle: String, timeout_sec: float) -> void:
+	var waited := 0.0
+	while waited < timeout_sec:
+		var path := "" if current == null else str(current.scene_file_path)
+		if path.find(needle) >= 0:
+			print("[COOP] auto scene ready: %s after %.1fs" % [needle, waited])
+			return
+		await get_tree().create_timer(0.1).timeout
+		waited += 0.1
+	print("[COOP] auto scene timeout: %s" % needle)
+
+
+## Скриншоты текущего мира раз в секунду и короткий лог сцены. Именно это
+## покажет, остался ли гость на чёрном экране и какая сцена у него в дереве.
+func _auto_shots(role: String, seconds: int) -> void:
+	var headless := DisplayServer.get_name() == "headless"
+	var dir := OS.get_environment("SZ_SHOT_DIR")
+	if dir == "":
+		dir = OS.get_environment("TEMP").path_join("sz_coop_shots")
+	if not headless:
+		DirAccess.make_dir_recursive_absolute(dir)
+	for i in seconds:
+		await get_tree().create_timer(1.0).timeout
+		var path := ""
+		if current != null and is_instance_valid(current):
+			path = str(current.scene_file_path)
+		print("[COOP] %s t=%ds scene=%s path=%s active_game=%s coop=%d conn=%s" % [
+			role, i + 1, current.name if current != null else "<null>", path,
+			str(GameState.has_active_game()), int(Coop.role),
+			str(EOSNet.is_session_connected())])
+		if headless:
+			continue
+		await RenderingServer.frame_post_draw
+		var img := get_viewport().get_texture().get_image()
+		if img != null:
+			img.save_png(dir.path_join("%s_%02d.png" % [role, i + 1]))
+	if not headless:
+		print("[COOP] %s shots saved to %s" % [role, dir])
 
 
 func _run_train_test() -> void:
@@ -543,6 +799,38 @@ func _run_coop_test() -> void:
 		fails.append("host->guest message lost")
 	if not got[1]:
 		fails.append("guest->host message lost")
+
+	# Регрессия чёрного экрана: EOS RTC приходит из сетевого потока.
+	# Сигналы Godot нельзя emit-ить оттуда; пакет должен пережить переход
+	# в главный поток и дойти до message_received.
+	var thread_got := [false]
+	host.message_received.connect(func(m):
+		if str(m.get("t", "")) == "thread_test":
+			thread_got[0] = true)
+	var thread_packet := JSON.stringify({"t": "thread_test"}).to_utf8_buffer()
+	var th := Thread.new()
+	th.start(func(): host.call("_on_rtc_data", thread_packet))
+	await get_tree().create_timer(0.35).timeout
+	th.wait_to_finish()
+	if not thread_got[0]:
+		fails.append("RTC packet from worker thread was dropped")
+
+	# Регрессия сборки больших снимков: заголовок куска и полезная нагрузка.
+	var chunk_got := [false]
+	host.message_received.connect(func(m):
+		if str(m.get("t", "")) == "chunk_test":
+			chunk_got[0] = true)
+	var chunk_payload := JSON.stringify({"t": "chunk_test", "n": 12345}).to_utf8_buffer()
+	var sb := StreamPeerBuffer.new()
+	sb.put_u8(1)
+	sb.put_u32(424242)
+	sb.put_u32(0)
+	sb.put_u32(1)
+	sb.put_data(chunk_payload)
+	host.call("_handle_chunk", sb.data_array)
+	await get_tree().create_timer(0.1).timeout
+	if not chunk_got[0]:
+		fails.append("chunked RTC packet was not assembled")
 
 	# Силуэт напарника собирается и принимает сетевую цель.
 	var holder := Node3D.new()
@@ -748,21 +1036,45 @@ func _run_settings_test() -> void:
 		fails.append("windowed resolution is not clamped to usable desktop")
 	Settings.set_resolution(Vector2i(1280, 720))
 
-	# Шрифт должен быть MSDF: иначе при масштабе UI буквы мылятся.
+	# UI-шрифт должен быть растровым: MSDF на мелких кеглях даёт рвань
+	# и мыло, а oversampling сам перерисовывает глифы под масштаб окна.
 	var font := load("res://assets/fonts/Inter.ttf") as FontFile
 	if font == null:
 		fails.append("Inter font missing")
-	elif not font.multichannel_signed_distance_field:
-		fails.append("font MSDF disabled")
-	elif font.generate_mipmaps:
-		fails.append("font mipmaps enabled")
+	elif font.multichannel_signed_distance_field:
+		fails.append("font MSDF enabled")
+	elif not font.generate_mipmaps:
+		fails.append("font mipmaps disabled")
+	elif int(font.hinting) != 1:
+		fails.append("font hinting is not light")
+	elif int(font.subpixel_positioning) != 1:
+		fails.append("font subpixel positioning is not auto")
+
+	# Для Label3D отдельный MSDF-шрифт: он остаётся чётким на любом удалении.
+	var font3d := load("res://assets/fonts/Inter3D.ttf") as FontFile
+	if font3d == null:
+		fails.append("Inter3D font missing")
+	elif not font3d.multichannel_signed_distance_field:
+		fails.append("3D font MSDF disabled")
+	elif int(font3d.msdf_pixel_range) < 8:
+		fails.append("3D font pixel range too small for outlines")
+	elif not font3d.generate_mipmaps:
+		fails.append("3D font mipmaps disabled")
 
 	# Проект не должен снова включать мыльные настройки.
 	if not bool(ProjectSettings.get_setting("display/window/dpi/allow_hidpi", false)):
 		fails.append("HiDPI disabled in project")
-	if not bool(ProjectSettings.get_setting(
+	if bool(ProjectSettings.get_setting(
 			"gui/theme/default_font_multichannel_signed_distance_field", false)):
-		fails.append("project MSDF default disabled")
+		fails.append("project MSDF default enabled")
+	if not bool(ProjectSettings.get_setting(
+			"gui/theme/default_font_generate_mipmaps", false)):
+		fails.append("project font mipmaps disabled")
+	if int(ProjectSettings.get_setting("gui/theme/default_font_hinting", 0)) != 3:
+		fails.append("project font hinting is not light")
+	if int(ProjectSettings.get_setting(
+			"gui/theme/default_font_subpixel_positioning", 0)) != 4:
+		fails.append("project font subpixel positioning is not auto")
 	if not bool(ProjectSettings.get_setting(
 			"gui/fonts/dynamic_fonts/use_oversampling", false)):
 		fails.append("font oversampling disabled for canvas_items")
@@ -1904,8 +2216,70 @@ func _build_fps_overlay() -> void:
 	_fps_label.add_theme_font_size_override("font_size", 13)
 	_fps_label.add_theme_color_override("font_color", Color("#8fbf9f"))
 	_fps_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	_fps_label.add_theme_constant_override("outline_size", 4)
+	_fps_label.add_theme_constant_override("outline_size", 2)
 	layer.add_child(_fps_label)
+
+
+## Глобальный статус сети поверх любой сцены: подключение, приход напарника,
+## завершение сеанса. Он не блокирует мышь и не мешает HUD.
+func _build_net_overlay() -> void:
+	_net_layer = CanvasLayer.new()
+	_net_layer.layer = 210
+	add_child(_net_layer)
+	var root := Control.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_net_layer.add_child(root)
+	_net_panel = PanelContainer.new()
+	_net_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_net_panel.position = Vector2(-220, 76)
+	_net_panel.custom_minimum_size = Vector2(440, 0)
+	_net_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_net_panel.add_theme_stylebox_override("panel", UITheme.panel_style(
+		Color(0.03, 0.04, 0.035, 0.92), Color(0.28, 0.32, 0.28, 0.95), 4, 1))
+	_net_panel.visible = false
+	root.add_child(_net_panel)
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 16)
+	pad.add_theme_constant_override("margin_right", 16)
+	pad.add_theme_constant_override("margin_top", 8)
+	pad.add_theme_constant_override("margin_bottom", 8)
+	_net_panel.add_child(pad)
+	var v := UITheme.vbox(2)
+	pad.add_child(v)
+	_net_title = UITheme.label("", 15, UITheme.AMBER)
+	_net_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_net_title)
+	_net_detail = UITheme.dim_label("", 11)
+	_net_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_net_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(_net_detail)
+
+
+func _show_net_notice(title: String, detail: String, seconds := 3.0,
+		color := UITheme.AMBER) -> void:
+	if _net_panel == null:
+		return
+	_net_title.text = title
+	_net_title.add_theme_color_override("font_color", color)
+	_net_detail.text = detail
+	_net_panel.visible = true
+	_net_panel.modulate.a = 0.0
+	if _net_tween != null and _net_tween.is_valid():
+		_net_tween.kill()
+	_net_tween = create_tween()
+	_net_tween.tween_property(_net_panel, "modulate:a", 1.0, 0.16)
+	_net_tween.tween_interval(seconds)
+	_net_tween.tween_property(_net_panel, "modulate:a", 0.0, 0.45)
+	_net_tween.tween_callback(func(): _net_panel.visible = false)
+
+
+func _on_session_ended(reason: String) -> void:
+	var text := reason.strip_edges()
+	if text == "":
+		text = "Связь с напарником потеряна."
+	_show_net_notice("СЕАНС ЗАВЕРШЁН", text + "\nМожно продолжать в одиночку.",
+		5.0, UITheme.RED)
 
 
 func _process(delta: float) -> void:
@@ -1935,6 +2309,7 @@ func _switch(scene: PackedScene) -> Node:
 	var inst := scene.instantiate()
 	add_child(inst)
 	current = inst
+	Coop.local_scene = _scene_tag(str(inst.scene_file_path))
 	fade.color.a = 1.0
 	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tw := create_tween()
@@ -1951,11 +2326,30 @@ func _switch_with(scene: PackedScene, setup: Callable) -> Node:
 	setup.call(inst)
 	add_child(inst)
 	current = inst
+	Coop.local_scene = _scene_tag(str(inst.scene_file_path))
 	fade.color.a = 1.0
 	fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tw := create_tween()
 	tw.tween_property(fade, "color:a", 0.0, 0.45)
 	return inst
+
+
+func _scene_tag(path: String) -> String:
+	if path.find("Bunker") >= 0:
+		return "bunker"
+	if path.find("TrainInterior") >= 0:
+		return "train"
+	if path.find("TrainTransit") >= 0:
+		return "transit"
+	if path.find("CityInterior") >= 0:
+		return "city_interior"
+	if path.find("CityHub") >= 0:
+		return "city"
+	if path.find("Expedition") >= 0:
+		return "expedition"
+	if path.find("MainMenu") >= 0:
+		return "menu"
+	return ""
 
 
 func goto_menu() -> void:
@@ -1989,24 +2383,37 @@ func _on_continue() -> void:
 
 
 func _on_quit() -> void:
+	if _quitting:
+		return
+	_quitting = true
 	if GameState.has_active_game():
 		SaveSystem.save_game(true)
-	EOSNet.leave_session("Выход из игры.")
+	await EOSNet.shutdown()
 	get_tree().quit()
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_on_quit()
+
+
 func goto_bunker() -> void:
+	if Coop.is_host():
+		Coop.send_wait_over()
 	var b := _switch(BUNKER)
 	b.travel_requested.connect(_on_travel)
 	b.board_requested.connect(_on_board_request)
 	b.exit_requested.connect(goto_menu)
 	Coop.bind_player(b.get("player") as Node3D)
+	Coop.notify_scene_ready("bunker")
 	_broadcast_scene("bunker", {})
 
 
 func goto_train() -> void:
 	if Coop.is_client():
 		return
+	if Coop.is_host():
+		Coop.send_wait_over()
 	var t := _switch(TRAIN_INTERIOR)
 	t.travel_requested.connect(_on_travel)
 	t.city_requested.connect(goto_city)
@@ -2018,6 +2425,8 @@ func goto_train() -> void:
 func goto_city() -> void:
 	if Coop.is_client():
 		return
+	if Coop.is_host():
+		Coop.send_wait_over()
 	var c := _switch(CITY)
 	c.interior_requested.connect(_on_city_interior)
 	c.station_requested.connect(_on_city_station)
@@ -2028,6 +2437,8 @@ func goto_city() -> void:
 
 func _on_city_interior(kind: String) -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.player_action("city_enter", {"kind": kind})
 		return
 	_goto_city_interior(kind)
@@ -2036,12 +2447,16 @@ func _on_city_interior(kind: String) -> void:
 func _goto_city_interior(kind: String) -> void:
 	var i := _switch_with(CITY_INTERIOR, func(node): node.kind = kind)
 	i.exit_requested.connect(_on_city_exit)
+	i.fatal_requested.connect(goto_bunker)
 	Coop.bind_player(i.get("player") as Node3D)
 	_broadcast_scene("city_interior", {"kind": kind})
 
 
 func _on_city_exit() -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
+		# Выходим вместе, как в Remnant: сцену меняет хост, гость следует.
 		Coop.player_action("city_exit")
 		return
 	goto_city()
@@ -2049,14 +2464,31 @@ func _on_city_exit() -> void:
 
 func _on_city_station() -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.player_action("city_train")
 		return
 	goto_train()
 
 
+## Гость в другой сцене, чем хост: нельзя тянуть хозяина из вылазки в вагон
+## или менять его интерьер. Лучше честно сказать «подожди».
+func _guest_can_act() -> bool:
+	if not Coop.is_client():
+		return true
+	if not Coop.dead_waiting:
+		return true
+	_show_net_notice("ЖДИТЕ НАПАРНИКА",
+		"Вы погибли и вернулись в бункер. Поездка станет доступна, когда живой игрок закончит вылазку.",
+		3.0, UITheme.AMBER)
+	return false
+
+
 func _on_travel(location_id: String, task_id: String) -> void:
 	# Гость не строит сцену сам: он просит хозяина, а сцену получит пакетом.
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.request_travel(location_id, task_id)
 		return
 	_travel_host(location_id, task_id)
@@ -2095,19 +2527,42 @@ func _on_arrived() -> void:
 
 
 func _on_expedition_finished(success: bool, loot: Dictionary, reason: String) -> void:
-	# Результат вылазки считает только хост, иначе у гостя разъедется мир.
-	# Гость, который погиб или эвакуировался, выходит из сеанса: хост
-	# продолжает свою вылазку, а не тащит рассинхрон дальше.
+	# Гость не считает награду и не закрывает сеанс: хозяин уже всё посчитал,
+	# а сцена бункера придёт от него. Небольшая пауза страхует от гонки сцены.
 	if Coop.is_client():
-		Coop.end_session("Напарник завершил вылазку.")
-		goto_menu()
+		await get_tree().create_timer(3.6).timeout
+		if current != null and str(current.scene_file_path).find("Expedition") >= 0:
+			goto_bunker()
 		return
-	var objective_met := GameState.is_objective_met(_pending_task, loot)
-	if success:
-		GameState.commit_carry()
+	var guest_loot := {}
+	if current != null and current.has_method("guest_loot_snapshot"):
+		guest_loot = current.call("guest_loot_snapshot")
+	var host_was_dead := current != null and bool(current.get("_host_dead"))
+	# Для контракта смотрим добычу обоих, но применяем только свою.
+	var objective_total := loot.duplicate(true)
+	for id in guest_loot:
+		objective_total[id] = float(objective_total.get(id, 0.0)) + float(guest_loot[id])
+	var objective_met := GameState.is_objective_met(_pending_task, objective_total)
+	if Coop.active():
+		if OS.has_environment("SZ_COOP_DEBUG"):
+			print("[COOP] raid finish host_loot=%s guest_loot_separate=%s" % [
+				str(loot), str(guest_loot)])
+		if success:
+			# Личный груз: ни хост, ни его рюкзак не переходят в общий склад.
+			GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met, true)
+		else:
+			GameState.clear_carry()
+			GameState.apply_raid_result(false, {}, _pending_task, reason, objective_met)
+			GameState.player_state["health"] = 100.0
+		Coop.clear_guest_bag()
+		if host_was_dead or reason == "death":
+			GameState.player_state["health"] = 100.0
 	else:
-		GameState.clear_carry()
-	GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met)
+		if success:
+			GameState.commit_carry()
+		else:
+			GameState.clear_carry()
+		GameState.apply_raid_result(success, loot, _pending_task, reason, objective_met)
 	_pending_task = ""
 	_location_id = ""
 	goto_bunker()
@@ -2119,9 +2574,12 @@ func _on_expedition_finished(success: bool, loot: Dictionary, reason: String) ->
 func _broadcast_scene(scene_name: String, payload: Dictionary, with_state := true) -> void:
 	if not Coop.is_host() or not EOSNet.is_session_connected():
 		return
-	Coop.send_scene(scene_name, payload)
+	print("[COOP] host -> scene=%s payload=%s" % [scene_name, str(payload)])
+	# Сначала мир, потом сцена: гость строит бункер уже с жителями и
+	# ресурсами, а не пустую декорацию, которую потом нечем заполнить.
 	if with_state:
 		Coop.send_state()
+	Coop.send_scene(scene_name, payload)
 
 
 func _send_current_scene() -> void:
@@ -2147,37 +2605,58 @@ func _send_current_scene() -> void:
 func _on_coop_peer_joined(_name: String) -> void:
 	# EOSNet уже перевёл сеанс в CONNECTED, но сцена могла быть построена
 	# до рукопожатия. Отдаём гостю актуальную сцену и снимок мира.
+	print("[COOP] peer joined name=%s host=%s current=%s" % [
+		_name, str(Coop.is_host()),
+		current.scene_file_path if current != null else "<null>"])
 	if Coop.is_host():
+		_show_net_notice("НАПАРНИК В СЕТИ", "%s подключился к сеансу." % _name, 3.0,
+			UITheme.GREEN)
+		if GameState.has_active_game():
+			GameState.add_log("%s подключился к сеансу." % _name, "good")
 		_send_current_scene.call_deferred()
 
 
 func _on_guest_travel_request(location_id: String, task_id: String) -> void:
-	if Coop.is_host():
-		_travel_host(location_id, task_id)
+	if not Coop.is_host():
+		return
+	# Гость мог остаться в вагоне, пока хозяин уже в вылазке. Смену сцены
+	# принимаем только из подходящей сцены, иначе хост потеряет свой мир.
+	if current == null or str(current.scene_file_path).find("TrainInterior") < 0:
+		Coop.notify_peer("Хозяин уже не в вагоне.", "warn")
+		return
+	_travel_host(location_id, task_id)
 
 
 func _on_guest_city_enter(kind: String) -> void:
-	if Coop.is_host():
+	if Coop.is_host() and current != null \
+			and str(current.scene_file_path).find("CityHub") >= 0:
 		_goto_city_interior(kind)
 
 
 func _on_guest_city_exit() -> void:
-	if Coop.is_host():
+	if Coop.is_host() and current != null \
+			and str(current.scene_file_path).find("CityInterior") >= 0:
 		goto_city()
 
 
 func _on_guest_city_train() -> void:
-	if Coop.is_host():
+	if not Coop.is_host() or current == null:
+		return
+	var path := str(current.scene_file_path)
+	if path.find("CityHub") >= 0 or path.find("CityInterior") >= 0:
 		goto_train()
 
 
 func _on_guest_city_open() -> void:
-	if Coop.is_host():
+	if Coop.is_host() and current != null \
+			and str(current.scene_file_path).find("TrainInterior") >= 0:
 		goto_city()
 
 
 func _on_board_request() -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.player_action("board_train")
 		return
 	goto_train()
@@ -2185,23 +2664,64 @@ func _on_board_request() -> void:
 
 func _on_train_exit() -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.player_action("train_exit")
 		return
 	goto_bunker()
 
 
 func _on_guest_board_train() -> void:
-	if Coop.is_host():
+	if Coop.is_host() and current != null \
+			and str(current.scene_file_path).find("Bunker") >= 0:
 		goto_train()
 
 
 func _on_guest_train_exit() -> void:
-	if Coop.is_host():
+	if Coop.is_host() and current != null \
+			and str(current.scene_file_path).find("TrainInterior") >= 0:
 		goto_bunker()
+
+
+## Гость просит только свою сцену. Хост остаётся на месте: например, гость
+## погиб в городе и возвращается на улицу, пока хозяин ещё обыскивает здание.
+func _on_guest_scene_request(scene_name: String, payload: Dictionary) -> void:
+	if not Coop.is_host():
+		return
+	if scene_name not in ["bunker", "city"]:
+		return
+	print("[COOP] host sends guest-only scene=%s" % scene_name)
+	Coop.send_state()
+	Coop.send_scene(scene_name, payload)
+
+
+## Гость построил сцену и готов принять состояние объектов (контейнеры, враги).
+func _on_guest_scene_ready(scene_name: String) -> void:
+	if not Coop.is_host() or current == null:
+		return
+	if scene_name == "expedition" \
+			and str(current.scene_file_path).find("Expedition") >= 0 \
+			and current.has_method("coop_sync_to_peer"):
+		current.call_deferred("coop_sync_to_peer")
+	elif scene_name == "city_interior" \
+			and str(current.scene_file_path).find("CityInterior") >= 0 \
+			and current.has_method("coop_sync_to_peer"):
+		current.call_deferred("coop_sync_to_peer")
+
+
+func _on_peer_absent() -> void:
+	if _remote_avatar != null and is_instance_valid(_remote_avatar):
+		_remote_avatar.set_down(true)
+
+
+func _on_host_died() -> void:
+	_clear_remote_avatar()
 
 
 func _on_train_city() -> void:
 	if Coop.is_client():
+		if not _guest_can_act():
+			return
 		Coop.player_action("city_open")
 		return
 	goto_city()
@@ -2215,7 +2735,17 @@ func _on_coop_peer_state() -> void:
 func _on_remote_scene(scene_name: String, payload: Variant) -> void:
 	if not Coop.is_client():
 		return
+	print("[COOP] guest <- scene=%s payload=%s" % [scene_name, str(payload)])
+	# Повторная та же сцена (хост вернулся из вылазки, а гость уже в бункере)
+	# не должна пересоздавать мир: пропадают камера, мышь и лишний кадр.
+	if scene_name in ["menu", "bunker", "train", "city"] and Coop.local_scene == scene_name:
+		print("[COOP] guest scene already active: %s" % scene_name)
+		return
 	var d: Dictionary = payload if typeof(payload) == TYPE_DICTIONARY else {}
+	# Мир приходит отдельным, иногда большим сообщением. Сцену строим только
+	# после снимка, иначе бункер/город рождаются пустыми и уже не наполнятся.
+	if scene_name != "menu" and scene_name != "transit":
+		await _wait_for_snapshot()
 	match scene_name:
 		"menu":
 			goto_menu()
@@ -2239,11 +2769,13 @@ func _apply_city() -> void:
 	c.station_requested.connect(_on_city_station)
 	c.exit_requested.connect(_on_city_station)
 	Coop.bind_player(c.get("player") as Node3D)
+	Coop.notify_scene_ready("city")
 
 
 func _apply_city_interior(kind: String) -> void:
 	var i := _switch_with(CITY_INTERIOR, func(node): node.kind = kind)
 	i.exit_requested.connect(_on_city_exit)
+	i.fatal_requested.connect(goto_bunker)
 	Coop.bind_player(i.get("player") as Node3D)
 
 
@@ -2253,6 +2785,7 @@ func _apply_train() -> void:
 	t.city_requested.connect(_on_train_city)
 	t.exit_requested.connect(_on_train_exit)
 	Coop.bind_player(t.get("player") as Node3D)
+	Coop.notify_scene_ready("train")
 
 
 func _apply_transit(d: Dictionary) -> void:
@@ -2276,8 +2809,30 @@ func _apply_expedition(d: Dictionary) -> void:
 	Coop.bind_player(e.player)
 
 
+## Гость ждёт снимок мира, потому что сцена и состояние — разные сообщения.
+## 3 с хватает даже на большой снимок бункера; иначе строим что есть.
+func _wait_for_snapshot() -> void:
+	if Coop.snapshot_ready:
+		return
+	var waited := 0.0
+	while Coop.is_client() and not Coop.snapshot_ready and waited < 3.0:
+		await get_tree().create_timer(0.05).timeout
+		waited += 0.05
+	print("[COOP] guest snapshot_ready=%s waited=%.2fs" % [
+		str(Coop.snapshot_ready), waited])
+
+
 func _on_peer_transform(pos: Vector3, yaw: float) -> void:
 	if not EOSNet.is_session_connected() or not _is_world_scene():
+		return
+	if Coop.host_dead and Coop.is_client():
+		_clear_remote_avatar()
+		return
+	# Напарник может быть в другой сцене (вернулся в бункер, пока хозяин
+	# ещё в вылазке). В чужой системе координат силуэт рисовать нельзя.
+	if Coop.peer_scene != "" and Coop.local_scene != "" \
+			and Coop.peer_scene != Coop.local_scene:
+		_clear_remote_avatar()
 		return
 	if _remote_avatar == null or not is_instance_valid(_remote_avatar):
 		_remote_avatar = AVATAR.new()
@@ -2285,6 +2840,9 @@ func _on_peer_transform(pos: Vector3, yaw: float) -> void:
 		current.add_child(_remote_avatar)
 		_remote_avatar.snap_to(pos, yaw)
 	else:
+		if Coop.peer_alive and _remote_avatar.has_method("is_down") \
+				and _remote_avatar.call("is_down"):
+			_remote_avatar.call("set_down", false)
 		_remote_avatar.set_target(pos, yaw)
 
 

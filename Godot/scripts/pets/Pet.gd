@@ -60,9 +60,10 @@ func _build() -> void:
 	tail_mesh.rotation_degrees.x = -25
 	# Имя над собакой
 	var label := Label3D.new()
+	label.font = UITheme.label3d_font()
 	label.text = GameState.pet_name().to_upper()
 	label.font_size = 26
-	label.outline_size = 8
+	label.outline_size = 3
 	label.modulate = Color("#e6dcc4")
 	label.outline_modulate = Color(0, 0, 0, 0.85)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED

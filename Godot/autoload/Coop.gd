@@ -24,12 +24,52 @@ signal train_exit_requested
 signal travel_requested(location_id: String, task_id: String)
 ## Позиция напарника в текущем мире. Main рисует по ней удалённый силуэт.
 signal peer_transform(pos: Vector3, yaw: float)
+## Напарник пропал из мира (погиб, ушёл в бункер, отключился).
+signal peer_absent
+
+# --- Вылазка: запросы гостя и ответы хоста -------------------------------
+signal exp_search_requested(id: int, bag_weight: float)
+signal exp_hit_requested(id: int, damage: float)
+signal exp_extract_requested
+signal exp_leave_requested
+signal exp_guest_died
+signal exp_enemy_spawn(data: Dictionary)
+signal exp_enemy_state(data: Dictionary)
+signal exp_enemy_die(id: int)
+signal exp_hit_confirm(killed: bool)
+signal exp_player_hit(amount: float)
+signal exp_time(left: float)
+signal exp_end(data: Dictionary)
+signal exp_container(data: Dictionary)
+signal exp_grant(data: Dictionary)
+signal exp_drop_spawn(data: Dictionary)
+signal exp_drop_take_requested(id: int, bag_weight: float)
+signal exp_drop_grant(data: Dictionary)
+signal exp_drop_taken(id: int)
+
+# --- Город: контейнеры и охрана ------------------------------------------
+signal city_search_requested(id: int)
+signal city_container(data: Dictionary)
+signal city_host_drop(data: Dictionary)
+
+# --- Общие переходы -------------------------------------------------------
+## Гость сообщил, что его сцена готова принять состояние мира.
+signal scene_ready_from_guest(scene_name: String)
+## Гость просит только СВОЮ сцену (вернуться в бункер после смерти и т. п.).
+signal guest_scene_requested(scene_name: String, payload: Dictionary)
+## Хост закончил вылазку/вернулся в общий мир: погибший гость больше не ждёт.
+signal wait_over
+## Хост погиб, но вылазка продолжается. Гость скрывает его силуэт.
+signal host_died
 
 const STATE_INTERVAL := 0.45
 const TRANSFORM_INTERVAL := 0.06
 
 var role: Role = Role.OFFLINE
 var pending_code := ""
+## Гость: пришёл ли хотя бы один полный снимок мира. Main ждёт его перед
+## сборкой сцены, иначе бункер строится пустым: без жителей, фермы и ресурсов.
+var snapshot_ready := false
 
 var _state_dirty := false
 var _state_cd := 0.0
@@ -37,6 +77,18 @@ var _tp_cd := 0.0
 var _local_player: Node3D = null
 var _guest_bag := {}          # хост: рюкзак гостя
 var _guest_bag_weight := 0.0
+var _guest_personal := {}     # хост: личные ресурсы гостя
+## Хост: последняя известная позиция гостя. Нужна охране и проверке эвакуации.
+var peer_position := Vector3.ZERO
+var peer_alive := true
+## Сцена, в которой находится каждая машина. Позиция напарника имеет смысл
+## только в одной и той же сцене; иначе силуэт появлялся бы в чужом городе.
+var local_scene := ""
+var peer_scene := ""
+## Гость погиб и ждёт в бункере, пока хост не закончит вылазку. Пока флаг
+## включён, поездка/переходы запрещены, но бункерные дела доступны.
+var dead_waiting := false
+var host_dead := false
 
 
 func _ready() -> void:
@@ -89,7 +141,7 @@ func _send_transform() -> void:
 		yaw = (visual as Node3D).rotation.y
 	else:
 		yaw = _local_player.rotation.y
-	send({"t": "tp", "p": [p.x, p.y, p.z], "y": yaw})
+	send({"t": "tp", "p": [p.x, p.y, p.z], "y": yaw, "s": local_scene})
 
 
 func active() -> bool:
@@ -121,6 +173,8 @@ func player_display_name() -> String:
 # ---------------------------------------------------------------------------
 func host_start() -> bool:
 	role = Role.HOST
+	peer_alive = false
+	dead_waiting = false
 	GameState.sim_enabled = true
 	var ok := await EOSNet.host_session(player_display_name())
 	if not ok:
@@ -132,6 +186,9 @@ func host_start() -> bool:
 
 func join_start(code: String) -> bool:
 	role = Role.CLIENT
+	snapshot_ready = false
+	peer_alive = false
+	dead_waiting = false
 	GameState.sim_enabled = false
 	var ok := await EOSNet.join_session(code, player_display_name())
 	if not ok:
@@ -143,6 +200,8 @@ func join_start(code: String) -> bool:
 
 func host_direct() -> bool:
 	role = Role.HOST
+	peer_alive = false
+	dead_waiting = false
 	GameState.sim_enabled = true
 	var ok := EOSNet.host_direct(player_display_name())
 	if not ok:
@@ -154,6 +213,9 @@ func host_direct() -> bool:
 
 func join_direct(code: String) -> bool:
 	role = Role.CLIENT
+	snapshot_ready = false
+	peer_alive = false
+	dead_waiting = false
 	GameState.sim_enabled = false
 	var ok := EOSNet.join_direct(code, player_display_name())
 	if not ok:
@@ -177,6 +239,12 @@ func end_session(reason: String) -> void:
 	# обработчик не должен зайти в end_session повторно.
 	role = Role.OFFLINE
 	_local_player = null
+	snapshot_ready = false
+	peer_alive = false
+	dead_waiting = false
+	host_dead = false
+	local_scene = ""
+	peer_scene = ""
 	if was != Role.OFFLINE:
 		# Гость тоже прощается: хозяин сразу видит, что напарник вышел,
 		# а не ждёт таймаута EOS.
@@ -184,12 +252,14 @@ func end_session(reason: String) -> void:
 	GameState.sim_enabled = true
 	_guest_bag.clear()
 	_guest_bag_weight = 0.0
+	_guest_personal.clear()
 	session_ended.emit(reason)
 	peer_state_changed.emit()
 
 
 func _on_peer_joined(_name: String) -> void:
 	# Хост сразу отдаёт гостю текущий мир (если игра уже идёт).
+	peer_alive = true
 	if role == Role.HOST:
 		_state_dirty = true
 	peer_state_changed.emit()
@@ -201,6 +271,7 @@ func _on_peer_left(reason: String) -> void:
 	if role == Role.HOST:
 		_guest_bag.clear()
 		_guest_bag_weight = 0.0
+		_guest_personal.clear()
 		GameState.add_log("Напарник покинул сеанс.", "warn")
 	elif role == Role.CLIENT:
 		# Гость остаётся с последним миром и продолжает в одиночку.
@@ -257,7 +328,8 @@ func _on_message(msg: Dictionary) -> void:
 		"state":
 			if role == Role.CLIENT:
 				var d: Dictionary = msg.get("d", {})
-				GameState.apply_snapshot(d)
+				GameState.apply_snapshot(d, not snapshot_ready)
+				snapshot_ready = true
 		"scene":
 			if role == Role.CLIENT:
 				scene_from_host.emit(str(msg.get("name", "")), msg.get("payload", {}))
@@ -276,16 +348,108 @@ func _on_message(msg: Dictionary) -> void:
 			if role == Role.HOST:
 				_guest_bag = msg.get("kinds", {}).duplicate(true)
 				_guest_bag_weight = float(msg.get("w", 0.0))
+				var pl = msg.get("pl", {})
+				_guest_personal = pl.duplicate(true) if typeof(pl) == TYPE_DICTIONARY else {}
 		"tp":
 			if role != Role.OFFLINE:
 				var p = msg.get("p", [])
 				if p is Array and (p as Array).size() >= 3:
 					var pos := Vector3(float(p[0]), float(p[1]), float(p[2]))
+					peer_position = pos
+					peer_scene = str(msg.get("s", ""))
 					peer_transform.emit(pos, float(msg.get("y", 0.0)))
 		"hello":
 			# Отвечает EOSNet; хосту нужен снимок сразу после рукопожатия.
 			if role == Role.HOST:
 				_state_dirty = true
+		# --- Вылазка -----------------------------------------------------
+		"exp_search":
+			if role == Role.HOST:
+				exp_search_requested.emit(int(msg.get("id", -1)), float(msg.get("w", 0.0)))
+		"exp_hit":
+			if role == Role.HOST:
+				exp_hit_requested.emit(int(msg.get("id", -1)), float(msg.get("d", 0.0)))
+		"exp_extract":
+			if role == Role.HOST:
+				exp_extract_requested.emit()
+		"exp_dead":
+			if role == Role.HOST:
+				peer_alive = false
+				peer_absent.emit()
+				exp_guest_died.emit()
+		"exp_leave":
+			if role == Role.HOST:
+				peer_alive = false
+				peer_absent.emit()
+				exp_leave_requested.emit()
+		"exp_enemy_spawn":
+			if role == Role.CLIENT:
+				exp_enemy_spawn.emit(msg.get("d", {}))
+		"exp_enemy_state":
+			if role == Role.CLIENT:
+				exp_enemy_state.emit(msg.get("d", {}))
+		"exp_enemy_die":
+			if role == Role.CLIENT:
+				exp_enemy_die.emit(int(msg.get("id", -1)))
+		"exp_hit_confirm":
+			if role == Role.CLIENT:
+				exp_hit_confirm.emit(bool(msg.get("k", false)))
+		"exp_player_hit":
+			if role == Role.CLIENT:
+				exp_player_hit.emit(float(msg.get("a", 0.0)))
+		"exp_time":
+			if role == Role.CLIENT:
+				exp_time.emit(float(msg.get("left", 0.0)))
+		"exp_end":
+			if role == Role.CLIENT:
+				exp_end.emit(msg.get("d", {}))
+		"exp_container":
+			if role == Role.CLIENT:
+				exp_container.emit(msg.get("d", {}))
+		"exp_grant":
+			if role == Role.CLIENT:
+				exp_grant.emit(msg.get("d", {}))
+		"exp_drop_spawn":
+			if role == Role.CLIENT:
+				exp_drop_spawn.emit(msg.get("d", {}))
+		"exp_drop_take":
+			if role == Role.HOST:
+				exp_drop_take_requested.emit(int(msg.get("id", -1)), float(msg.get("w", 0.0)))
+		"exp_drop_grant":
+			if role == Role.CLIENT:
+				exp_drop_grant.emit(msg.get("d", {}))
+		"exp_drop_taken":
+			if role == Role.CLIENT:
+				exp_drop_taken.emit(int(msg.get("id", -1)))
+		"city_search":
+			if role == Role.HOST:
+				city_search_requested.emit(int(msg.get("id", -1)))
+		"city_container":
+			if role == Role.CLIENT:
+				city_container.emit(msg.get("d", {}))
+		"city_host_drop":
+			if role == Role.CLIENT:
+				city_host_drop.emit(msg.get("d", {}))
+		"scene_ready":
+			if role == Role.HOST:
+				peer_alive = true
+				peer_state_changed.emit()
+				scene_ready_from_guest.emit(str(msg.get("name", "")))
+		"guest_scene":
+			if role == Role.HOST:
+				var sp = msg.get("payload", {})
+				if typeof(sp) != TYPE_DICTIONARY:
+					sp = {}
+				guest_scene_requested.emit(str(msg.get("name", "")), sp)
+		"wait_over":
+			if role == Role.CLIENT:
+				dead_waiting = false
+				host_dead = false
+				wait_over.emit()
+		"exp_host_died":
+			if role == Role.CLIENT:
+				host_dead = true
+				host_died.emit()
 		_:
 			pass
 
@@ -301,6 +465,16 @@ func guest_bag_weight() -> float:
 	return _guest_bag_weight
 
 
+func guest_personal() -> Dictionary:
+	return _guest_personal
+
+
+func clear_guest_bag() -> void:
+	_guest_bag.clear()
+	_guest_bag_weight = 0.0
+	_guest_personal.clear()
+
+
 func guest_present() -> bool:
 	return role == Role.HOST and EOSNet.is_session_connected()
 
@@ -313,7 +487,138 @@ func send_state() -> void:
 ## Гость сообщает свой рюкзак хосту (вызов из вылазки).
 func push_bag(weight: float, kinds: Dictionary) -> void:
 	if is_client():
-		send({"t": "bag", "w": weight, "kinds": kinds})
+		send({"t": "bag", "w": weight, "kinds": kinds,
+			"pl": GameState.personal_loot.duplicate(true)})
+
+
+# ---------------------------------------------------------------------------
+# Вылазка: сообщения
+# ---------------------------------------------------------------------------
+func request_container_search(id: int, bag_weight: float) -> void:
+	if is_client():
+		send({"t": "exp_search", "id": id, "w": bag_weight})
+
+
+func request_enemy_hit(id: int, damage: float) -> void:
+	if is_client():
+		send({"t": "exp_hit", "id": id, "d": damage})
+
+
+func request_extract() -> void:
+	if is_client():
+		send({"t": "exp_extract"})
+
+
+func report_death() -> void:
+	if is_client():
+		send({"t": "exp_dead"})
+		dead_waiting = true
+	peer_alive = false
+
+
+## Гость уходит из вылазки в бункер, не закрывая сеанс. Груз остаётся
+## на площадке; хозяин продолжает вылазку.
+func request_leave_raid() -> void:
+	if is_client():
+		send({"t": "exp_leave"})
+	peer_alive = false
+
+
+## Гость просит только свою сцену: бункер после смерти или город после
+## провала. Хост остаётся там, где был, и продолжает вести мир.
+func request_scene(scene_name: String, payload := {}) -> void:
+	if is_client():
+		send({"t": "guest_scene", "name": scene_name, "payload": payload})
+
+
+func notify_peer(text: String, kind := "info") -> void:
+	if is_host() and EOSNet.is_session_connected():
+		send({"t": "toast", "text": text, "kind": kind})
+
+
+func send_enemy_spawn(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_enemy_spawn", "d": data})
+
+
+func send_enemy_state(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_enemy_state", "d": data})
+
+
+func send_enemy_die(id: int) -> void:
+	if is_host():
+		send({"t": "exp_enemy_die", "id": id})
+
+
+func send_hit_confirm(killed: bool) -> void:
+	if is_host():
+		send({"t": "exp_hit_confirm", "k": killed})
+
+
+func send_container(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_container", "d": data})
+
+
+func send_grant(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_grant", "d": data})
+
+
+func send_drop_spawn(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_drop_spawn", "d": data})
+
+
+func request_drop_take(id: int, bag_weight: float) -> void:
+	if is_client():
+		send({"t": "exp_drop_take", "id": id, "w": bag_weight})
+
+
+func send_drop_grant(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_drop_grant", "d": data})
+
+
+func send_drop_taken(id: int) -> void:
+	if is_host():
+		send({"t": "exp_drop_taken", "id": id})
+
+
+func send_time(left: float) -> void:
+	if is_host():
+		send({"t": "exp_time", "left": left})
+
+
+func send_end(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "exp_end", "d": data})
+
+
+func send_city_container(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "city_container", "d": data})
+
+
+func send_city_host_drop(data: Dictionary) -> void:
+	if is_host():
+		send({"t": "city_host_drop", "d": data})
+
+
+func request_city_search(id: int) -> void:
+	if is_client():
+		send({"t": "city_search", "id": id})
+
+
+func notify_scene_ready(scene_name: String) -> void:
+	if is_client():
+		send({"t": "scene_ready", "name": scene_name})
+
+
+func send_wait_over() -> void:
+	if is_host() and EOSNet.is_session_connected():
+		send({"t": "wait_over"})
 
 
 ## Хост сообщает гостю, какую сцену строить. payload — location/task.
@@ -436,6 +741,16 @@ func _exec_action(kind: String, data: Variant) -> Dictionary:
 				GameState.add_resource("food", -2.0)
 				GameState.add_resource("water", -1.0)
 				GameState.add_resource("medicine", 0.4)
+			return {}
+		"unload_loot":
+			var moved: Dictionary = data.get("loot", {})
+			if not moved.is_empty():
+				GameState.add_resources(moved)
+				var parts: Array[String] = []
+				for id in moved:
+					parts.append("+%d %s" % [int(moved[id]),
+						str(DataDB.RESOURCES.get(id, {}).get("short", id))])
+				GameState.add_log("На общий склад: " + "  ".join(parts), "good")
 			return {}
 	return {}
 

@@ -8,6 +8,7 @@ const SQUAD_MIN_HEALTH := 25.0
 const PLAYER_MAG := 24
 const PLAYER_MAX_RESERVE := 240
 const BAG_CAPACITY := 42.0
+const START_CARRY := {"medkit": 1, "food_pack": 1, "water_can": 1}
 const FARM_GROW_HOURS := 6
 const CHEM_BATCH_HOURS := 6
 
@@ -32,6 +33,9 @@ var weather := "clear"
 var temperature := 14.0
 var pet: Dictionary = {}
 var farm: Dictionary = {}
+## Личные припасы из вылазок. Не входят в общий мир: игрок сам решает,
+## когда переложить их на общий склад. У гостя и хоста свои.
+var personal_loot: Dictionary = {}
 
 var is_running := false
 ## Гость кооператива не считает симуляцию: мир приходит снимками от хоста.
@@ -105,7 +109,8 @@ func start_new_game() -> void:
 		"medkit": 1, "food_pack": 2, "water_can": 1, "ammo_box": 1,
 		"pet_food": 2, "seeds": 3, "chem_base": 2, "scrap": 1,
 	}
-	carried_items = {"medkit": 1, "food_pack": 1, "water_can": 1}
+	carried_items = START_CARRY.duplicate()
+	personal_loot = {}
 	equipment = {"weapon": "weapon_rifle", "armor": ""}
 	weather = "clear"
 	temperature = 14.0
@@ -400,10 +405,64 @@ func _put(bag: Dictionary, id: String, amount: int) -> void:
 
 
 func carried_weight() -> float:
-	var total := 0.0
+	var total := personal_loot_weight()
 	for id in carried_items:
 		total += ItemDB.item_weight(str(id)) * int(carried_items[id])
 	return total
+
+
+func personal_loot_weight() -> float:
+	var total := 0.0
+	for id in personal_loot:
+		total += float(personal_loot[id])
+	return total
+
+
+func add_personal_loot(d: Dictionary) -> void:
+	for id in d:
+		var amount := float(d[id])
+		if amount <= 0.0:
+			continue
+		personal_loot[id] = float(personal_loot.get(id, 0.0)) + amount
+	EventBus.inventory_changed.emit()
+
+
+func clear_personal_loot() -> void:
+	personal_loot.clear()
+	EventBus.inventory_changed.emit()
+
+
+## Перенос личных припасов в общий мир. Для гостя сам вызов делает UI через
+## запрос хосту; здесь — только локальная/хостевая часть.
+func unload_personal_loot(id := "", amount := -1.0) -> Dictionary:
+	var moved := take_personal_loot(id, amount)
+	for rid in moved:
+		add_resource(rid, float(moved[rid]))
+	EventBus.resources_changed.emit(resources)
+	EventBus.inventory_changed.emit()
+	return moved
+
+
+## Снимает личные припасы без добавления в общий мир (для гостя, который
+## отправит их хосту запросом).
+func take_personal_loot(id := "", amount := -1.0) -> Dictionary:
+	var moved := {}
+	if id == "":
+		moved = personal_loot.duplicate(true)
+		personal_loot.clear()
+	else:
+		if not personal_loot.has(id):
+			return moved
+		var have := float(personal_loot[id])
+		var take := have if amount < 0.0 else minf(have, amount)
+		if take <= 0.0:
+			return moved
+		moved[id] = take
+		personal_loot[id] = have - take
+		if float(personal_loot[id]) <= 0.0001:
+			personal_loot.erase(id)
+	EventBus.inventory_changed.emit()
+	return moved
 
 
 func stash_weight() -> float:
@@ -1067,15 +1126,18 @@ func add_player_ammo(amount: int) -> int:
 
 ## Итог вылазки. Успех: груз в ресурсы, контракт закрыт.
 ## Провал: лут потерян, но прогресс сохранён — свои находят и лечат (время + медикаменты).
-func apply_raid_result(success: bool, loot: Dictionary, task_id: String, reason: String, objective_met := true) -> void:
+func apply_raid_result(success: bool, loot: Dictionary, task_id: String, reason: String, objective_met := true, personal := false) -> void:
 	var report := ""
 	if success:
 		if not loot.is_empty():
-			add_resources(loot)
+			if personal:
+				add_personal_loot(loot)
+			else:
+				add_resources(loot)
 			var parts: Array[String] = []
 			for id in loot:
 				parts.append("+%d %s" % [int(loot[id]), str(DataDB.RESOURCES.get(id, {}).get("short", id))])
-			report = "ГРУЗ ВЫГРУЖЕН · " + "  ".join(parts)
+			report = ("ГРУЗ В РЮКЗАКЕ · " if personal else "ГРУЗ ВЫГРУЖЕН · ") + "  ".join(parts)
 		if task_id != "":
 			if objective_met:
 				complete_task(task_id, true)
@@ -1137,20 +1199,27 @@ func snapshot_dict() -> Dictionary:
 	# перезаписывать ими состояние гостя.
 	d.erase("player_state")
 	d.erase("carried_items")
+	d.erase("personal_loot")
 	d.erase("equipment")
 	return d
 
 
 ## Применяет снимок мира на машине гостя. Симуляция остаётся выключенной,
 ## а личные здоровье/патроны сохраняются локальными.
-func apply_snapshot(data: Dictionary) -> void:
+func apply_snapshot(data: Dictionary, seed_personal := false) -> void:
 	var personal := player_state.duplicate(true)
 	var personal_carry := carried_items.duplicate(true)
+	var personal_loot_saved := personal_loot.duplicate(true)
 	var personal_equipment := equipment.duplicate(true)
 	from_dict(data)
 	player_state = personal
 	carried_items = personal_carry
+	personal_loot = personal_loot_saved
 	equipment = personal_equipment
+	# Первый снимок: у гостя ещё нет своего стартового набора (он личный и
+	# не входит в общий мир). Даём тот же старт, что и хозяину, один раз.
+	if seed_personal and carried_items.is_empty():
+		carried_items = START_CARRY.duplicate()
 	sim_enabled = false
 	is_running = false
 
@@ -1170,6 +1239,7 @@ func to_dict() -> Dictionary:
 		"player_state": player_state.duplicate(true),
 		"stash": stash.duplicate(true),
 		"carried_items": carried_items.duplicate(true),
+		"personal_loot": personal_loot.duplicate(true),
 		"equipment": equipment.duplicate(true),
 		"weather": weather,
 		"temperature": temperature,
@@ -1206,6 +1276,7 @@ func from_dict(data: Dictionary) -> void:
 	}
 	stash = data.get("stash", {}).duplicate(true)
 	carried_items = data.get("carried_items", {}).duplicate(true)
+	personal_loot = data.get("personal_loot", {}).duplicate(true)
 	equipment = data.get("equipment", {"weapon": "weapon_rifle", "armor": ""}).duplicate(true)
 	weather = str(data.get("weather", "clear"))
 	temperature = float(data.get("temperature", 14.0))

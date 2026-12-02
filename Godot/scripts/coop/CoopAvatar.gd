@@ -1,7 +1,9 @@
 class_name CoopAvatar
-extends Node3D
+extends StaticBody3D
 ## Силуэт напарника по сети. Мир считает хост, поэтому чужой герой — это
 ## визуальный слепок: позиция и поворот приходят пакетами, а не физикой.
+## Статическое тело на слое 2 нужно только для вражеских лучей: хост должен
+## попадать по напарнику так же, как по своему игроку.
 
 var body: NpcBody
 var target_pos := Vector3.ZERO
@@ -13,6 +15,16 @@ var _speed := 0.0
 
 
 func _ready() -> void:
+	add_to_group("coop_avatar")
+	collision_layer = 2
+	collision_mask = 0
+	var col := CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.34
+	cap.height = 1.72
+	col.shape = cap
+	col.position.y = 0.86
+	add_child(col)
 	body = NpcBody.new()
 	body.role = "survivor"
 	body.variant = 2
@@ -22,9 +34,10 @@ func _ready() -> void:
 	add_child(body)
 
 	_label = Label3D.new()
+	_label.font = UITheme.label3d_font()
 	_label.text = partner_name
 	_label.font_size = 34
-	_label.outline_size = 10
+	_label.outline_size = 3
 	_label.modulate = Color("#e6dcc4")
 	_label.outline_modulate = Color(0.02, 0.025, 0.02, 0.92)
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -55,6 +68,26 @@ func snap_to(pos: Vector3, yaw: float) -> void:
 func set_target(pos: Vector3, yaw: float) -> void:
 	target_pos = pos
 	target_yaw = yaw
+
+
+## Хост: враг попал в силуэт напарника. Урон не считается на хосте —
+## он уходит гостю, у которого своя броня и своё здоровье.
+func take_damage(amount: float) -> void:
+	if Coop.is_host():
+		if OS.has_environment("SZ_COOP_DEBUG"):
+			print("[COOP] host sends player hit %.0f" % amount)
+		Coop.send({"t": "exp_player_hit", "a": amount})
+
+
+func is_down() -> bool:
+	return bool(get_meta("down", false))
+
+
+func set_down(value: bool) -> void:
+	set_meta("down", value)
+	visible = not value
+	set_process(not value)
+	collision_layer = 0 if value else 2
 
 
 func _process(delta: float) -> void:

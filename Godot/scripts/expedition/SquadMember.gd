@@ -112,11 +112,12 @@ func _build_marker() -> void:
 
 func _build_label() -> void:
 	_label = Label3D.new()
+	_label.font = UITheme.label3d_font()
 	_label.text = "%s · %s" % [display_name, DataDB.get_role_name(role)]
 	_label.font_size = 20
 	_label.pixel_size = 0.0032
 	_label.modulate = Color("#d9d2be")
-	_label.outline_size = 7
+	_label.outline_size = 2
 	_label.outline_modulate = Color(0, 0, 0, 0.85)
 	_label.position = Vector3(0, 2.02, 0)
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED

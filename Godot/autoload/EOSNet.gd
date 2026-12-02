@@ -18,6 +18,9 @@ signal peer_joined(peer_name: String)
 signal peer_left(reason: String)
 signal message_received(msg: Dictionary)
 signal net_log(text: String)
+## Тик главного потока. Нужен, чтобы продолжить корутину после EOS-await
+## именно в главном потоке: колбэки SDK приходят из сетевого потока.
+signal main_tick
 
 enum S { OFF, NO_CREDS, INITIALIZING, LOGGING_IN, READY, HOSTING, JOINING, CONNECTED, ERROR }
 
@@ -266,6 +269,7 @@ func ensure_ready() -> bool:
 
 	last_eos_log = ""
 	var setup_ok := await HPlatform.setup_eos_async(creds)
+	await main_tick
 	_platform_ready = setup_ok
 	if not setup_ok:
 		state = S.ERROR
@@ -282,6 +286,7 @@ func ensure_ready() -> bool:
 	session_state_changed.emit()
 	_log("Вход в Epic Online Services (анонимный Device ID)...")
 	var login_ok := await HAuth.login_anonymous_async(my_name)
+	await main_tick
 	if not login_ok:
 		state = S.ERROR
 		last_error = "EOS: вход не выполнен."
@@ -346,6 +351,7 @@ func host_session(display_name: String) -> bool:
 			EOS.Lobby.LobbyPermissionLevel.InviteOnly]:
 		opts.permission_level = permission
 		lobby = await HLobbies.create_lobby_async(opts)
+		await main_tick
 		if lobby != null and lobby.is_valid():
 			break
 	if lobby == null or not lobby.is_valid():
@@ -364,6 +370,7 @@ func host_session(display_name: String) -> bool:
 	if not await _lobby.update_async():
 		_log("Не удалось опубликовать короткий код. Оставлен полный ID лобби.")
 		friend_code = ""
+	await main_tick
 	my_id = HAuth.product_user_id
 	lobby_code = friend_code if friend_code != "" else lobby.lobby_id
 	state = S.HOSTING
@@ -411,6 +418,7 @@ func join_session(code: String, display_name: String) -> bool:
 	var lobby: HLobby = null
 	if clean.length() == 32 and clean.is_valid_hex_number():
 		lobby = await HLobbies.join_by_id_async(clean)
+		await main_tick
 	else:
 		# Короткий код ищем в публичном атрибуте лобби. Поиск EOS может
 		# отставать на пару секунд после создания сеанса.
@@ -419,8 +427,10 @@ func join_session(code: String, display_name: String) -> bool:
 				"key": CODE_ATTR,
 				"value": clean,
 			})
+			await main_tick
 			if found != null and found.size() > 0:
 				lobby = await HLobbies.join_async(found[0])
+				await main_tick
 				if lobby != null and lobby.is_valid():
 					break
 			await get_tree().create_timer(0.35).timeout
@@ -464,10 +474,20 @@ func _send_hello() -> void:
 
 
 func shutdown() -> void:
-	# EOS SDK нельзя останавливать из игрового потока: его runtime в этот
-	# момент ещё обрабатывает колбэки, и shutdown роняет процесс. Просто
-	# отпускаем сеанс; ОС закроет сокеты при выходе.
+	# EOS SDK держит собственные потоки, поэтому без shutdown процесс
+	# остаётся в памяти после закрытия окна. `release()` роняет процесс,
+	# а `PlatformInterface.shutdown()` завершает платформу штатно.
 	leave_session("")
+	if not _platform_ready:
+		return
+	await get_tree().create_timer(0.45).timeout
+	if _platform_ready:
+		var res: int = int(EOS.Platform.PlatformInterface.shutdown())
+		_platform_ready = false
+		state = S.OFF
+		session_state_changed.emit()
+		if res != 0:
+			print("EOSNET: platform shutdown result=%d" % res)
 
 
 func leave_session(reason := "") -> void:
@@ -556,6 +576,17 @@ func _rtc_send(bytes: PackedByteArray) -> void:
 # Приём
 # ---------------------------------------------------------------------------
 func _on_rtc_data(data: Variant) -> void:
+	# Колбэк EOS приходит из сетевого потока. Любые сигналы Godot из него
+	# запрещены, иначе гость «подключён», но не получает ни сцены, ни снимки:
+	# движок молча отклоняет emit_signalp() из чужого потока. Разбираем пакет
+	# в главном потоке, сохраняя порядок через очередь call_deferred.
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		call_deferred("_on_rtc_data_main", data)
+		return
+	_on_rtc_data_main(data)
+
+
+func _on_rtc_data_main(data: Variant) -> void:
 	var bytes := PackedByteArray()
 	if typeof(data) == TYPE_PACKED_BYTE_ARRAY:
 		bytes = data
@@ -582,7 +613,7 @@ func _handle_chunk(bytes: PackedByteArray) -> void:
 	var total := buf.get_u32()
 	if total <= 0 or total > 4096 or part >= total:
 		return
-	var payload: PackedByteArray = buf.get_buffer(bytes.size() - 13)
+	var payload: PackedByteArray = bytes.slice(13)
 	if not _chunks.has(id):
 		_chunks[id] = {"total": total, "parts": {}, "got": 0, "t": Time.get_ticks_msec()}
 	var c: Dictionary = _chunks[id]
@@ -651,6 +682,9 @@ func _on_platform_log(msg: EOS.Logging.LogMessage) -> void:
 
 
 func _process(delta: float) -> void:
+	# Всегда главный поток. Корутины EOS ждут этот сигнал, чтобы не трогать
+	# SceneTree и сигналы из сетевого потока SDK.
+	main_tick.emit()
 	# Пока гость не получил welcome, повторяем hello: первый пакет мог уйти
 	# раньше, чем RTC-комната успела открыться.
 	if state == S.JOINING:
@@ -712,6 +746,9 @@ func _on_lobby_updated() -> void:
 
 
 func _on_lobby_kicked() -> void:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		call_deferred("_on_lobby_kicked")
+		return
 	var was := is_session_connected()
 	_reset_session()
 	state = S.OFF
@@ -721,5 +758,8 @@ func _on_lobby_kicked() -> void:
 
 
 func _log(text: String) -> void:
+	if OS.get_thread_caller_id() != OS.get_main_thread_id():
+		call_deferred("_log", text)
+		return
 	print("EOSNET: ", text)
 	net_log.emit(text)

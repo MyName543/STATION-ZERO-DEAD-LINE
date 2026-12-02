@@ -287,23 +287,25 @@ func _build_structure() -> void:
 
 	# Вывеска депо на задней стене
 	var sign := Label3D.new()
+	sign.font = UITheme.label3d_font()
 	sign.text = "УГОЛЬНАЯ  ·  ДЕПО 07"
 	sign.font_size = 96
 	sign.pixel_size = 0.012
 	sign.modulate = Color("#d99a34")
 	sign.outline_modulate = Color(0.05, 0.04, 0.03, 0.9)
-	sign.outline_size = 18
+	sign.outline_size = 4
 	sign.position = Vector3(0.0, 8.2, wall_z + 0.45)
 	sign.rotation_degrees = Vector3(0, 0, 0)
 	add_child(sign)
 
 	var sign2 := Label3D.new()
+	sign2.font = UITheme.label3d_font()
 	sign2.text = "STATION ZERO"
 	sign2.font_size = 64
 	sign2.pixel_size = 0.012
 	sign2.modulate = Color("#9aa39a")
 	sign2.outline_modulate = Color(0.04, 0.04, 0.035, 0.9)
-	sign2.outline_size = 14
+	sign2.outline_size = 3
 	sign2.position = Vector3(0.0, 7.0, wall_z + 0.45)
 	add_child(sign2)
 

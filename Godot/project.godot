@@ -6,14 +6,15 @@ config_version=5
 
 config/name="STATION ZERO: DEAD LINE"
 config/description="Постапокалиптический симулятор управления бункером-депо и бронепоездом."
-config/version="0.1.12"
+config/version="0.1.15"
 run/main_scene="res://scenes/Boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
-config/icon="res://icon.svg"
+config/icon="res://icon.png"
 boot_splash/bg_color=Color(0.043, 0.055, 0.047, 1)
 boot_splash/show_image=true
+boot_splash/minimum_display_time=1000
 boot_splash/image="res://assets/ui/boot_splash.png"
-boot_splash/fullsize=true
+boot_splash/stretch_mode=1
 boot_splash/use_filter=true
 
 [autoload]
@@ -50,11 +51,11 @@ window/stretch/aspect="expand"
 [gui]
 
 theme/custom_font="res://assets/fonts/Inter.ttf"
-theme/default_font_multichannel_signed_distance_field=true
-theme/default_font_generate_mipmaps=false
+theme/default_font_multichannel_signed_distance_field=false
+theme/default_font_generate_mipmaps=true
 theme/default_font_antialiasing=1
-theme/default_font_hinting=0
-theme/default_font_subpixel_positioning=0
+theme/default_font_hinting=3
+theme/default_font_subpixel_positioning=4
 # При canvas_items шрифт перерисовывается под масштаб окна, а не растягивается
 # битмапом. Без этого на 2K/4K и при масштабе Windows буквы мылятся.
 fonts/dynamic_fonts/use_oversampling=true

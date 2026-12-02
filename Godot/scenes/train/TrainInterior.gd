@@ -182,6 +182,8 @@ func _build_wagon() -> void:
 func _build_player() -> void:
 	player = PlayerCharacter.new()
 	player.position = Vector3(0, 0.1, 9.8)
+	if Coop.is_client():
+		player.position.x += 1.2
 	player.rotation.y = PI
 	add_child(player)
 	player.set_combat(false)
@@ -214,11 +216,12 @@ func _build_crew() -> void:
 
 func _label(text: String, pos: Vector3) -> void:
 	var l := Label3D.new()
+	l.font = UITheme.label3d_font()
 	l.text = text
 	l.font_size = 30
 	l.pixel_size = 0.003
 	l.modulate = Color("#d8c39a")
-	l.outline_size = 8
+	l.outline_size = 3
 	l.outline_modulate = Color(0, 0, 0, 0.85)
 	l.position = pos
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED

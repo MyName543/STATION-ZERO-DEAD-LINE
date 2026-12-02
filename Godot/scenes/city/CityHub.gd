@@ -123,11 +123,12 @@ func _solid(size: Vector3, pos: Vector3) -> void:
 
 func _label(text: String, pos: Vector3, size := 30, color := Color("#e0b34a")) -> void:
 	var l := Label3D.new()
+	l.font = UITheme.label3d_font()
 	l.text = text
 	l.font_size = size
 	l.pixel_size = 0.006
 	l.modulate = color
-	l.outline_size = 10
+	l.outline_size = 3
 	l.outline_modulate = Color(0, 0, 0, 0.85)
 	l.position = pos
 	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -329,6 +330,8 @@ func _build_street_props() -> void:
 func _build_player() -> void:
 	player = PlayerCharacter.new()
 	player.position = Vector3(0, 0.1, 34.0)
+	if Coop.is_client():
+		player.position.x += 2.2
 	player.rotation.y = 0.0
 	add_child(player)
 	player.set_combat(true)

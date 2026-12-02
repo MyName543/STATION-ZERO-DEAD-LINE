@@ -1,72 +1,56 @@
-"""Генерация иконок игры/лаунчера и загрузочного экрана.
+"""Генерация иконок игры/лаунчера и загрузочных экранов.
 
 Запуск:  python Tools/make_icons.py
-Требует Pillow. Никаких внешних ассетов: всё рисуется кодом,
-поэтому иконки можно пересобрать в любой момент.
+Требует Pillow. Источник — фото "С текстом.jpeg" в корне проекта:
+иконки — квадратный кроп, загрузочные экраны — логотип с фото
+(фон вырезается, чёрное перекрашивается в кремовый) и текстом.
 """
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 GODOT = ROOT / "Godot"
 LAUNCHER = ROOT / "Launcher"
 
-DARK = (18, 19, 15, 255)
-AMBER = (200, 118, 26, 255)
-AMBER_HI = (224, 163, 74, 255)
-TEAL = (46, 111, 112, 255)
-GRAY = (141, 138, 126, 255)
-BORDER = (64, 70, 62, 255)
-TEXT = (222, 215, 198, 255)
-DIM = (142, 136, 120, 255)
-
 SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 
+ICON_SOURCE = ROOT / "С текстом.jpeg"
 
-def draw_logo(size: int = 1024) -> Image.Image:
-    """Знак: рельсы, тоннель и шеврон — читается даже в 16 px."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    k = size / 1024.0
+BG_TOP = (17, 21, 17)
+BG_BOTTOM = (6, 8, 7)
+FRAME = (46, 52, 45, 255)
+CREAM = (222, 215, 198, 255)
+AMBER = (224, 163, 74, 255)
+LINE = (200, 118, 26, 255)
+DIM = (142, 136, 120, 255)
 
-    def p(x: float, y: float) -> tuple[float, float]:
-        return (x * k, y * k)
+# Границы логотипа на исходном фото: символ + надпись STATION ZERO.
+LOGO_BOX = (40, 145, 977, 829)
 
-    def w(v: float) -> int:
-        return max(1, int(round(v * k)))
+FONT_BOLD = "C:/Windows/Fonts/bahnschrift.ttf"
+FONT_MONO = "C:/Windows/Fonts/consola.ttf"
 
-    d.rounded_rectangle(
-        [28 * k, 28 * k, 996 * k, 996 * k],
-        radius=196 * k,
-        fill=DARK,
-        outline=BORDER,
-        width=w(9),
-    )
 
-    # Мягкое свечение под основными линиями
-    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    for y in (416, 672):
-        gd.line([p(144, y), p(880, y)], fill=(200, 118, 26, 90), width=w(64))
-    gd.line([p(512, 96), p(512, 928)], fill=(46, 111, 112, 90), width=w(56))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=18 * k))
-    img.alpha_composite(glow)
+def load_icon_source(size: int = 1024) -> Image.Image:
+    """Иконка из фото: центральный квадратный кроп и ресайз."""
+    img = Image.open(ICON_SOURCE).convert("RGBA")
+    side = min(img.size)
+    left = (img.width - side) // 2
+    top = (img.height - side) // 2
+    img = img.crop((left, top, left + side, top + side))
+    return img.resize((size, size), Image.LANCZOS)
 
-    # Рельсы
-    for y in (416, 672):
-        d.line([p(144, y), p(880, y)], fill=AMBER, width=w(34))
-    # Ось тоннеля
-    d.line([p(512, 96), p(512, 928)], fill=TEAL, width=w(28))
-    # Кольцо
-    r = 176 * k
-    cx, cy = 512 * k, 416 * k
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=AMBER_HI, width=w(46))
-    # Шеврон
-    d.line([p(336, 672), p(512, 416), p(688, 672)], fill=GRAY, width=w(32), joint="curve")
 
-    return img
+def load_logo() -> Image.Image:
+    """Логотип с фото без белого фона, перекрашенный в кремовый."""
+    img = Image.open(ICON_SOURCE).convert("RGB")
+    gray = img.convert("L")
+    alpha = gray.point(lambda v: 0 if v >= 240 else 255 - v)
+    logo = Image.new("RGBA", img.size, CREAM)
+    logo.putalpha(alpha)
+    return logo.crop(LOGO_BOX)
 
 
 def save_ico(img: Image.Image, path: Path) -> None:
@@ -74,140 +58,87 @@ def save_ico(img: Image.Image, path: Path) -> None:
     img.save(path, format="ICO", sizes=SIZES)
 
 
-def font(path: str, size: int) -> ImageFont.FreeTypeFont:
+def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
     try:
-        f = ImageFont.truetype(path, size)
-        try:
-            f.set_variation_by_name("Bold")
-        except Exception:
-            pass
-        return f
+        return ImageFont.truetype(path, size)
     except Exception:
         return ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", size)
 
 
-def spaced_text(draw: ImageDraw.ImageDraw, text: str, fnt, center_x: int,
-                y: int, fill, spacing: int) -> tuple[int, int, int, int]:
-    widths = [draw.textlength(ch, font=fnt) for ch in text]
+def _spaced_text(draw: ImageDraw.ImageDraw, text: str, font, center_x: int,
+                 y: int, fill, spacing: int) -> None:
+    widths = [draw.textlength(ch, font=font) for ch in text]
     total = int(sum(widths) + spacing * (len(text) - 1))
     x = center_x - total / 2
     for ch, cw in zip(text, widths):
-        draw.text((x, y), ch, font=fnt, fill=fill)
+        draw.text((x, y), ch, font=font, fill=fill)
         x += cw + spacing
-    return (int(center_x - total / 2), y, int(center_x + total / 2), y + fnt.size)
 
 
-def build_splash() -> Image.Image:
-    width, height = 1920, 1080
-    img = Image.new("RGB", (width, height), (9, 11, 9))
-
-    # Вертикальный градиент
-    top = (17, 21, 17)
-    bottom = (6, 8, 7)
-    grad = Image.new("RGB", (1, height))
-    for y in range(height):
-        t = y / (height - 1)
-        grad.putpixel((0, y), tuple(
-            int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)))
-    img = grad.resize((width, height))
-
-    # Виньетка
-    vignette = Image.new("L", (width, height), 0)
-    vd = ImageDraw.Draw(vignette)
-    vd.ellipse([-width * 0.25, -height * 0.35, width * 1.25, height * 1.35], fill=255)
-    vignette = vignette.filter(ImageFilter.GaussianBlur(220))
-    black = Image.new("RGB", (width, height), (0, 0, 0))
-    img = Image.composite(img, black, vignette)
-
+def _splash(width: int, height: int, logo_ratio: float, logo_top: int,
+            subtitle: str, sub_y: int, line_y: int, foot_y: int,
+            foot: str, logo: Image.Image) -> Image.Image:
+    img = Image.new("RGB", (width, height), BG_TOP)
     draw = ImageDraw.Draw(img)
 
-    # Тонкая рамка
-    draw.rectangle([54, 54, width - 54, height - 54], outline=(46, 52, 45), width=2)
+    for y in range(height):
+        t = y / (height - 1)
+        draw.line(
+            [(0, y), (width, y)],
+            fill=tuple(int(BG_TOP[i] + (BG_BOTTOM[i] - BG_TOP[i]) * t) for i in range(3)),
+        )
 
-    logo = draw_logo(320)
-    img.paste(logo, ((width - 320) // 2, 200), logo)
+    draw.rectangle([54, 54, width - 54, height - 54], outline=FRAME, width=2)
 
-    title_font = font("C:/Windows/Fonts/bahnschrift.ttf", 116)
-    spaced_text(draw, "STATION ZERO", title_font, width // 2, 560, TEXT, 10)
+    logo_w = int(width * logo_ratio)
+    logo_h = int(logo.height * logo_w / logo.width)
+    logo = logo.resize((logo_w, logo_h), Image.LANCZOS)
+    img.paste(logo, ((width - logo_w) // 2, logo_top), logo)
 
-    sub_font = font("C:/Windows/Fonts/bahnschrift.ttf", 54)
-    spaced_text(draw, "DEAD LINE", sub_font, width // 2, 700, AMBER_HI, 22)
+    sub_size = int(height * 0.05)
+    sub_font = _font(FONT_BOLD, sub_size)
+    _spaced_text(draw, subtitle, sub_font, width // 2, sub_y, AMBER, int(sub_size * 0.32))
 
-    draw.line([(width // 2 - 210, 800), (width // 2 + 210, 800)], fill=AMBER, width=2)
+    draw.line([(int(width / 2 - width * 0.11), line_y),
+               (int(width / 2 + width * 0.11), line_y)], fill=LINE, width=3)
 
-    foot_font = font("C:/Windows/Fonts/consola.ttf", 24)
-    foot = "БУНКЕР-ДЕПО «УГОЛЬНАЯ»  ·  СЕКТОР 07"
-    fw = draw.textlength(foot, font=foot_font)
-    draw.text(((width - fw) / 2, 842), foot, font=foot_font, fill=DIM)
-
-    tiny_font = font("C:/Windows/Fonts/consola.ttf", 18)
-    tiny = "ПРОТОТИП  ·  GODOT 4.7"
-    tw = draw.textlength(tiny, font=tiny_font)
-    draw.text(((width - tw) / 2, 982), tiny, font=tiny_font, fill=(78, 84, 74))
+    foot_font = _font(FONT_MONO, int(height * 0.022))
+    foot_w = draw.textlength(foot, font=foot_font)
+    draw.text(((width - foot_w) / 2, foot_y), foot, font=foot_font, fill=DIM)
 
     return img
 
 
-def build_launcher_splash() -> Image.Image:
+def build_splash(logo: Image.Image) -> Image.Image:
+    """Загрузочный экран игры: пропорции окна 1600×900."""
+    return _splash(
+        1920, 1080, 0.43, 130, "DEAD LINE", 748, 838, 900,
+        "БУНКЕР-ДЕПО «УГОЛЬНАЯ»  ·  СЕКТОР 07", logo,
+    )
+
+
+def build_launcher_splash(logo: Image.Image) -> Image.Image:
     """Загрузочный экран лаунчера: пропорции его окна 780×460."""
-    width, height = 1560, 920
-    top = (16, 20, 16)
-    bottom = (6, 8, 7)
-    grad = Image.new("RGB", (1, height))
-    for y in range(height):
-        t = y / (height - 1)
-        grad.putpixel((0, y), tuple(
-            int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)))
-    img = grad.resize((width, height))
-
-    vignette = Image.new("L", (width, height), 0)
-    vd = ImageDraw.Draw(vignette)
-    vd.ellipse([-width * 0.25, -height * 0.35, width * 1.25, height * 1.35], fill=255)
-    vignette = vignette.filter(ImageFilter.GaussianBlur(200))
-    img = Image.composite(img, Image.new("RGB", (width, height), (0, 0, 0)), vignette)
-
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([44, 44, width - 44, height - 44], outline=(46, 52, 45), width=2)
-
-    logo = draw_logo(260)
-    img.paste(logo, ((width - 260) // 2, 150), logo)
-
-    title_font = font("C:/Windows/Fonts/bahnschrift.ttf", 84)
-    spaced_text(draw, "STATION ZERO", title_font, width // 2, 448, TEXT, 8)
-
-    sub_font = font("C:/Windows/Fonts/bahnschrift.ttf", 40)
-    spaced_text(draw, "LAUNCHER", sub_font, width // 2, 566, AMBER_HI, 18)
-
-    draw.line([(width // 2 - 170, 648), (width // 2 + 170, 648)], fill=AMBER, width=2)
-
-    foot_font = font("C:/Windows/Fonts/consola.ttf", 22)
-    foot = "ПАНЕЛЬ ОБНОВЛЕНИЙ  ·  GITHUB RELEASES"
-    fw = draw.textlength(foot, font=foot_font)
-    draw.text(((width - fw) / 2, 686), foot, font=foot_font, fill=DIM)
-
-    tiny_font = font("C:/Windows/Fonts/consola.ttf", 18)
-    tiny = "STATION ZERO: DEAD LINE"
-    tw = draw.textlength(tiny, font=tiny_font)
-    draw.text(((width - tw) / 2, 806), tiny, font=tiny_font, fill=(78, 84, 74))
-
-    return img
+    return _splash(
+        1560, 920, 0.40, 85, "LAUNCHER", 610, 682, 760,
+        "ПАНЕЛЬ ОБНОВЛЕНИЙ  ·  GITHUB RELEASES", logo,
+    )
 
 
 def main() -> None:
-    logo = draw_logo(1024)
-
+    logo = load_icon_source(1024)
     save_ico(logo, GODOT / "icon.ico")
     save_ico(logo, LAUNCHER / "icon.ico")
+    logo.save(GODOT / "icon.png")
+    logo.save(LAUNCHER / "icon.png")
 
     # PNG 256 нужен для README/документации и как запасной вариант
     logo.resize((256, 256), Image.LANCZOS).save(GODOT / "icon_256.png")
 
-    splash = build_splash()
-    splash.save(GODOT / "assets" / "ui" / "boot_splash.png")
-
-    launcher_splash = build_launcher_splash()
+    mark = load_logo()
+    build_splash(mark).save(GODOT / "assets" / "ui" / "boot_splash.png")
     (LAUNCHER / "assets").mkdir(parents=True, exist_ok=True)
-    launcher_splash.save(LAUNCHER / "assets" / "boot_splash.png")
+    build_launcher_splash(mark).save(LAUNCHER / "assets" / "boot_splash.png")
 
     print("icons:", (GODOT / "icon.ico").stat().st_size,
           (LAUNCHER / "icon.ico").stat().st_size)

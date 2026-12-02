@@ -129,8 +129,70 @@ func _refresh() -> void:
 	_weight_label.add_theme_color_override("font_color",
 		UITheme.AMBER if GameState.carried_weight() >= GameState.BAG_CAPACITY - 0.5 else UITheme.DIM)
 	_fill_bag(_carry_list, GameState.carried_items, true)
+	_fill_personal_loot(_carry_list)
 	_fill_bag(_stash_list, GameState.stash, false)
 	_fill_pet()
+
+
+func _fill_personal_loot(box: VBoxContainer) -> void:
+	if GameState.personal_loot.is_empty():
+		return
+	var head := UITheme.hbox(8)
+	head.add_child(UITheme.label("ЛИЧНЫЕ ПРИПАСЫ", 13, UITheme.TEAL))
+	head.add_child(UITheme.dim_label(
+		"остаются у вас, пока вы сами не выгрузите их в общий склад", 10))
+	head.add_child(UITheme.spacer())
+	if mode == "bunker":
+		var all := UITheme.small_button("ВЫГРУЗИТЬ ВСЁ")
+		all.custom_minimum_size = Vector2(142, 30)
+		all.pressed.connect(_unload_personal.bind("", -1.0))
+		head.add_child(all)
+	box.add_child(head)
+	var ids: Array = GameState.personal_loot.keys()
+	ids.sort()
+	for raw_id in ids:
+		var id := str(raw_id)
+		var amount := float(GameState.personal_loot.get(id, 0.0))
+		if amount <= 0.0:
+			continue
+		var info: Dictionary = DataDB.RESOURCES.get(id, {})
+		var row := PanelContainer.new()
+		row.add_theme_stylebox_override("panel", UITheme.panel_style(
+			Color("#141b17"), Color("#2d3a32"), 3))
+		var h := UITheme.hbox(10)
+		row.add_child(h)
+		var swatch := ColorRect.new()
+		swatch.color = info.get("color", Color("#7f9a6a"))
+		swatch.custom_minimum_size = Vector2(6, 36)
+		swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(swatch)
+		var v := UITheme.vbox(1)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.add_child(UITheme.label(str(info.get("name", id)), 13, UITheme.TEXT))
+		v.add_child(UITheme.dim_label("%.1f кг · %.0f ед." % [amount, amount], 10))
+		h.add_child(v)
+		if mode == "bunker":
+			var put := UITheme.small_button("В СКЛАД")
+			put.custom_minimum_size = Vector2(108, 30)
+			put.pressed.connect(_unload_personal.bind(id, amount))
+			h.add_child(put)
+		box.add_child(row)
+	box.add_child(UITheme.separator(1, Color("#243029")))
+
+
+func _unload_personal(id: String, amount: float) -> void:
+	if Coop.is_client():
+		var moved := GameState.take_personal_loot(id, amount)
+		if moved.is_empty():
+			return
+		Coop.player_action("unload_loot", {"loot": moved})
+		_set_status("Припасы отправлены на общий склад.", UITheme.GREEN)
+		_refresh()
+		return
+	var moved := GameState.unload_personal_loot(id, amount)
+	_set_status("На общий склад: %d." % moved.size() if not moved.is_empty()
+		else "Нечего выгружать.", UITheme.GREEN if not moved.is_empty() else UITheme.AMBER)
+	_refresh()
 
 
 func _clear(box: VBoxContainer) -> void:
@@ -142,7 +204,7 @@ func _clear(box: VBoxContainer) -> void:
 func _fill_bag(box: VBoxContainer, bag: Dictionary, carried: bool) -> void:
 	if bag.is_empty():
 		box.add_child(UITheme.dim_label(
-			"Пусто." if carried else "Склад пуст. Добыча из вылазок попадает сюда.", 13))
+			"Пусто." if carried else "Склад пуст. Личная добыча остаётся в рюкзаке.", 13))
 		return
 	var ids: Array = bag.keys()
 	ids.sort()

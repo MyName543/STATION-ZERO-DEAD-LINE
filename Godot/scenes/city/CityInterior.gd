@@ -3,6 +3,7 @@ extends Node3D
 ## полицейский участок, магазин и жилой дом: разная планировка и лут.
 
 signal exit_requested
+signal fatal_requested
 
 const InventoryMenuScript := preload("res://scenes/ui/InventoryMenu.gd")
 const CRATE := preload("res://assets/models/crate.glb")
@@ -27,9 +28,35 @@ var _mats := {}
 var _searched := 0
 var _total := 0
 var _ended := false
+var _host_dead := false
+var loot_label: Label
+
+# --- Кооператив -----------------------------------------------------------
+var _is_host := false
+var _is_client := false
+var _net_containers := {}
+var _net_next_container := 0
+var _enemies := {}
+var _net_next_enemy := 1
+var _enemy_sync_cd := 0.0
+var _death_drops := {}
 
 
 func _ready() -> void:
+	_is_host = Coop.is_host()
+	_is_client = Coop.is_client()
+	if _is_host:
+		Coop.city_search_requested.connect(_on_net_city_search)
+		Coop.exp_hit_requested.connect(_on_net_hit)
+		Coop.exp_guest_died.connect(_on_guest_died)
+	else:
+		Coop.city_container.connect(_on_net_container)
+		Coop.exp_enemy_spawn.connect(_on_net_enemy_spawn)
+		Coop.exp_enemy_state.connect(_on_net_enemy_state)
+		Coop.exp_enemy_die.connect(_on_net_enemy_die)
+		Coop.exp_hit_confirm.connect(_on_net_hit_confirm)
+		Coop.exp_player_hit.connect(_on_net_player_hit)
+		Coop.city_host_drop.connect(_on_city_host_drop)
 	_build_materials()
 	_build_room()
 	_build_player()
@@ -38,6 +65,9 @@ func _ready() -> void:
 	_build_ui()
 	AudioDirector.set_ambient("hum", -25.0)
 	set_process(true)
+	if _is_client:
+		Coop.push_bag(GameState.carried_weight(), GameState.carried_items)
+		Coop.notify_scene_ready("city_interior")
 
 
 func _mat(color: Color, rough := 0.9, metal := 0.0) -> StandardMaterial3D:
@@ -155,11 +185,12 @@ func _build_room() -> void:
 	out.handler = func(_p): exit_requested.emit()
 	add_child(out)
 	var sign := Label3D.new()
+	sign.font = UITheme.label3d_font()
 	sign.text = _title().to_upper()
 	sign.font_size = 38
 	sign.pixel_size = 0.004
 	sign.modulate = Color("#e0b34a")
-	sign.outline_size = 10
+	sign.outline_size = 3
 	sign.outline_modulate = Color(0, 0, 0, 0.8)
 	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	sign.position = Vector3(0, h - 0.8, s.z / 2.0 - 0.3)
@@ -254,6 +285,8 @@ func _build_player() -> void:
 	var s := _room_size()
 	player = PlayerCharacter.new()
 	player.position = Vector3(0, 0.1, s.z / 2.0 - 2.2)
+	if Coop.is_client():
+		player.position.x += 1.4
 	player.rotation.y = 0.0
 	add_child(player)
 	player.set_combat(true)
@@ -296,6 +329,10 @@ func _build_loot() -> void:
 		var node := Node3D.new()
 		node.position = Vector3(x, 0.0, z)
 		add_child(node)
+		var cid := _net_next_container
+		_net_next_container += 1
+		node.set_meta("net_id", cid)
+		_net_containers[cid] = node
 		var prop := (CRATE if i % 2 == 0 else BARREL).instantiate()
 		prop.position = Vector3(0, 0.0, 0)
 		node.add_child(prop)
@@ -306,10 +343,14 @@ func _build_loot() -> void:
 		it.kind = "loot"
 		it.handler = func(_p): _search(node, it, table)
 		node.add_child(it)
+		node.set_meta("interactable", it)
+		node.set_meta("table", table)
 		_total += 1
 
 
 func _build_guards() -> void:
+	if _is_client:
+		return
 	var n := 0
 	match kind:
 		"warehouse":
@@ -328,19 +369,43 @@ func _build_guards() -> void:
 		add_child(raider)
 		raider.target = player
 		raider.active = true
+		if _is_host:
+			raider.networked = true
+			raider.net_id = _net_next_enemy
+			_net_next_enemy += 1
+			_enemies[raider.net_id] = raider
+			raider.killed.connect(_on_raider_killed.bind(raider))
+			Coop.send_enemy_spawn({
+				"id": raider.net_id, "kind": str(raider.archetype),
+				"p": [raider.position.x, raider.position.y, raider.position.z],
+				"y": raider.rotation.y, "hp": raider.health,
+			})
 
 
-func _search(node: Node3D, it: Interactable, table: Dictionary) -> void:
-	if node.has_meta("searched") or _ended:
+func _search(node: Node3D, it: Interactable, _table: Dictionary) -> void:
+	if node.has_meta("searched"):
 		return
-	node.set_meta("searched", true)
+	var cid := int(node.get_meta("net_id", -1))
+	if _is_client:
+		if node.has_meta("pending") or cid < 0:
+			return
+		node.set_meta("pending", true)
+		it.prompt = "Обыскиваю..."
+		Coop.request_city_search(cid)
+		return
+	_host_search(cid, "host")
+
+
+## Хостская точка правды. В городе лут общий: ресурсы уходят в мир, а
+## особые предметы — в общий склад, поэтому гость не считает добычу сам.
+func _host_search(cid: int, by: String) -> void:
+	var node: Node3D = _net_containers.get(cid, null)
+	if node == null or node.has_meta("searched"):
+		return
+	var it: Interactable = node.get_meta("interactable", null) as Interactable
+	var table: Dictionary = node.get_meta("table", {})
 	_searched += 1
-	if Coop.is_client():
-		Coop.player_action("city_loot", {"kind": kind})
-		it.remove_from_group("interactable")
-		it.prompt = ""
-		_show_toast("Хозяин обыскал контейнер. Добыча придёт в общий мир.")
-		return
+	_mark_container_searched(cid)
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var parts: Array[String] = []
@@ -353,29 +418,285 @@ func _search(node: Node3D, it: Interactable, table: Dictionary) -> void:
 		parts.append("+%d %s" % [amount, str(DataDB.RESOURCES[id]["short"])])
 	var special := ItemDB.roll_special({"risk": 2 if kind in ["bank", "police"] else 1})
 	if not special.is_empty():
-		var got := GameState.carry_add(str(special["id"]), int(special["count"]))
-		if got > 0:
-			parts.append(ItemDB.item_name(str(special["id"])))
+		GameState.stash_add(str(special["id"]), int(special["count"]))
+		parts.append(ItemDB.item_name(str(special["id"])))
 	if parts.is_empty():
 		parts.append("пусто")
-	it.remove_from_group("interactable")
-	it.prompt = ""
-	_show_toast("НАЙДЕНО: " + "  ".join(parts))
-	AudioDirector.play_3d("pickup", it.global_position, -10.0)
+	var text := "НАЙДЕНО: " + "  ".join(parts)
+	_show_toast(text if by == "host" else "НАПАРНИК ОБЫСКАЛ: " + "  ".join(parts))
+	if it != null:
+		AudioDirector.play_3d("pickup", it.global_position, -10.0)
+	EventBus.resources_changed.emit(GameState.resources)
+	EventBus.inventory_changed.emit()
+	if _is_host:
+		Coop.send_city_container({"id": cid, "by": by, "text": text})
 	if _searched >= _total:
 		_show_toast("Здание обыскано. Можно уходить.")
+
+
+func _mark_container_searched(cid: int) -> void:
+	var node: Node3D = _net_containers.get(cid, null)
+	if node == null or node.has_meta("searched"):
+		return
+	node.set_meta("searched", true)
+	node.set_meta("pending", false)
+	var it = node.get_meta("interactable", null)
+	if it is Interactable:
+		(it as Interactable).remove_from_group("interactable")
+		(it as Interactable).prompt = ""
+	_refresh_loot_label()
+
+
+func _refresh_loot_label() -> void:
+	if loot_label != null:
+		loot_label.text = "ОБЫСКАНО %d / %d" % [_searched, _total]
+
+
+func debug_search_first() -> int:
+	for cid in _net_containers:
+		var node: Node3D = _net_containers[cid]
+		if node == null or node.has_meta("searched") or node.has_meta("pending"):
+			continue
+		var it = node.get_meta("interactable", null)
+		if it is Interactable:
+			_search(node, it as Interactable, node.get_meta("table", {}))
+			return int(cid)
+	return -1
+
+
+func debug_search_last() -> int:
+	var keys: Array = _net_containers.keys()
+	keys.reverse()
+	for cid in keys:
+		var node: Node3D = _net_containers[cid]
+		if node == null or node.has_meta("searched") or node.has_meta("pending"):
+			continue
+		var it = node.get_meta("interactable", null)
+		if it is Interactable:
+			_search(node, it as Interactable, node.get_meta("table", {}))
+			return int(cid)
+	return -1
+
+
+# ---------------------------------------------------------------------------
+# Сеть города
+# ---------------------------------------------------------------------------
+func _on_net_city_search(id: int) -> void:
+	if _is_host and Coop.peer_alive:
+		_host_search(id, "guest")
+
+
+func _on_net_container(d: Dictionary) -> void:
+	if not _is_client:
+		return
+	var cid := int(d.get("id", -1))
+	var node: Node3D = _net_containers.get(cid, null)
+	if node == null or node.has_meta("searched"):
+		return
+	_mark_container_searched(cid)
+	_searched += 1
+	_refresh_loot_label()
+	if str(d.get("by", "")) == "sync":
+		return
+	var text := str(d.get("text", ""))
+	if str(d.get("by", "")) == "host":
+		_show_toast("НАПАРНИК ОБЫСКАЛ КОНТЕЙНЕР.")
+	else:
+		_show_toast(text)
+	AudioDirector.play_3d("pickup", node.global_position, -12.0)
+
+
+func _on_net_enemy_spawn(d: Dictionary) -> void:
+	if not _is_client or _ended:
+		return
+	var id := int(d.get("id", -1))
+	if id < 0 or _enemies.has(id):
+		return
+	var p: Array = d.get("p", [0, 0, 0])
+	var r := Raider.new()
+	r.configure(str(d.get("kind", "thug")))
+	r.proxy = true
+	r.networked = true
+	r.net_id = id
+	r.position = Vector3(float(p[0]), float(p[1]), float(p[2]))
+	r.rotation.y = float(d.get("y", 0.0))
+	r.health = float(d.get("hp", 70.0))
+	add_child(r)
+	_enemies[id] = r
+
+
+func _on_net_enemy_state(d: Dictionary) -> void:
+	if not _is_client:
+		return
+	var list: Array = d.get("list", [])
+	for entry in list:
+		if not (entry is Array) or (entry as Array).size() < 6:
+			continue
+		var id := int(entry[0])
+		var r = _enemies.get(id, null)
+		if r != null and is_instance_valid(r):
+			r.set_network_state(Vector3(float(entry[1]), float(entry[2]), float(entry[3])),
+				float(entry[4]), float(entry[5]))
+
+
+func _on_net_enemy_die(id: int) -> void:
+	var r = _enemies.get(id, null)
+	_enemies.erase(id)
+	if r != null and is_instance_valid(r):
+		r.die_remote()
+
+
+func _on_net_hit(id: int, damage: float) -> void:
+	if not _is_host:
+		return
+	var r = _enemies.get(id, null)
+	if r == null or not is_instance_valid(r):
+		return
+	var avatars := get_tree().get_nodes_in_group("coop_avatar")
+	if not avatars.is_empty() and avatars[0] is Node3D:
+		r.target = avatars[0]
+		r.active = true
+	var killed: bool = r.take_damage(damage)
+	Coop.send_hit_confirm(killed)
+
+
+func _on_net_hit_confirm(killed: bool) -> void:
+	if _is_client and killed:
+		AudioDirector.play_2d("hit", -6.0)
+
+
+func _on_net_player_hit(amount: float) -> void:
+	if _is_client and player != null and not _ended:
+		player.take_damage(amount)
+
+
+func _on_raider_killed(_pos: Vector3, r: Node) -> void:
+	if _is_host and r != null:
+		Coop.send_enemy_die(int(r.get("net_id")))
+		_enemies.erase(int(r.get("net_id")))
+
+
+func _on_guest_died() -> void:
+	_show_toast("НАПАРНИК ПОГИБ. ЕГО РЮКЗАК ОСТАЛСЯ ЗДЕСЬ.")
+	var items: Dictionary = Coop.guest_bag().duplicate(true)
+	if not items.is_empty():
+		_create_death_drop(Coop.peer_position, items)
+	if _host_dead:
+		await get_tree().create_timer(2.5).timeout
+		fatal_requested.emit()
+
+
+func _create_death_drop(pos: Vector3, items: Dictionary) -> void:
+	var node := Node3D.new()
+	node.position = Vector3(pos.x, 0.0, pos.z)
+	add_child(node)
+	var prop := CRATE.instantiate()
+	node.add_child(prop)
+	var it := Interactable.new()
+	it.position = Vector3(0, 0.8, 0)
+	it.prompt = "Подобрать рюкзак напарника"
+	it.radius = 2.4
+	it.kind = "loot"
+	it.handler = func(_p): _loot_death_drop(node, items)
+	node.add_child(it)
+	_death_drops[node] = items
+
+
+func _loot_death_drop(node: Node3D, items: Dictionary) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var parts: Array[String] = []
+	for id in items:
+		var n := int(items[id])
+		if n <= 0:
+			continue
+		GameState.carry_add(str(id), n)
+		parts.append("%s ×%d" % [ItemDB.item_name(str(id)), n])
+	_death_drops.erase(node)
+	node.queue_free()
+	EventBus.inventory_changed.emit()
+	_show_toast("ПОДОБРАНО: " + ("  ".join(parts) if not parts.is_empty() else "пусто"))
+
+
+func _on_city_host_drop(d: Dictionary) -> void:
+	var items = d.get("items", {})
+	if typeof(items) != TYPE_DICTIONARY or (items as Dictionary).is_empty():
+		return
+	var p: Array = d.get("p", [0, 0, 0])
+	_create_death_drop(Vector3(float(p[0]), 0.0, float(p[2])), items)
 
 
 func _on_player_died() -> void:
 	if _ended:
 		return
 	_ended = true
+	var dropped: Dictionary = {}
+	if _is_host and Coop.peer_alive:
+		dropped = GameState.carried_items.duplicate(true)
+		if not dropped.is_empty():
+			Coop.send_city_host_drop({
+				"items": dropped,
+				"p": [player.global_position.x, 0.0, player.global_position.z],
+			})
 	GameState.clear_carry()
 	player.set_combat(false)
 	player.set_mouse_look(false)
+	player.set_physics_process(false)
+	if _is_client:
+		# Гость выбывает в бункер, хозяин продолжает обыск здания.
+		Coop.report_death()
+		GameState.player_state["health"] = 100.0
+		_show_toast("Вы потеряли рюкзак. Вас вытащат в бункер.")
+		await get_tree().create_timer(2.2).timeout
+		Coop.request_scene("bunker", {})
+		return
 	_show_toast("Вы потеряли рюкзак. Состав вытащит вас.")
+	GameState.player_state["health"] = 100.0
+	if Coop.is_host() and Coop.peer_alive:
+		# Хозяин погиб, но напарник жив: не обрываем город, ждём его.
+		_host_dead = true
+		_show_toast("ВЫ ПОГИБЛИ. НАПАРНИК ПРОДОЛЖАЕТ.")
+		return
 	await get_tree().create_timer(2.0).timeout
-	exit_requested.emit()
+	fatal_requested.emit()
+
+
+## Гость построил интерьер: досылаем уже обысканные контейнеры и живую охрану.
+func coop_sync_to_peer() -> void:
+	if not _is_host:
+		return
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		print("[CITY] sync: containers=%d enemies=%d" % [
+			_net_containers.size(), _enemies.size()])
+	for cid in _net_containers:
+		var node: Node3D = _net_containers[cid]
+		if node != null and node.has_meta("searched"):
+			Coop.send_city_container({"id": int(cid), "by": "sync"})
+	for eid in _enemies:
+		var r = _enemies[eid]
+		if r != null and is_instance_valid(r) and not r.get("_dead"):
+			Coop.send_enemy_spawn({
+				"id": int(eid), "kind": str(r.archetype),
+				"p": [r.position.x, r.position.y, r.position.z],
+				"y": r.rotation.y, "hp": float(r.health),
+			})
+
+
+func _process(delta: float) -> void:
+	if not _is_host:
+		return
+	_enemy_sync_cd -= delta
+	if _enemy_sync_cd > 0.0:
+		return
+	_enemy_sync_cd = 0.12
+	var list: Array = []
+	for eid in _enemies:
+		var r = _enemies[eid]
+		if r != null and is_instance_valid(r) and not r.get("_dead"):
+			list.append([int(eid), r.position.x, r.position.y, r.position.z,
+				r.rotation.y, float(r.health)])
+	if not list.is_empty():
+		Coop.send_enemy_state({"list": list})
 
 
 func _build_ui() -> void:
@@ -395,7 +716,8 @@ func _build_ui() -> void:
 	var tv := UITheme.vbox(2)
 	top.add_child(tv)
 	tv.add_child(UITheme.label(_title().to_upper(), 17, UITheme.TEXT))
-	tv.add_child(UITheme.dim_label("ОБЫСКАНО %d / %d" % [_searched, _total], 11))
+	loot_label = UITheme.dim_label("ОБЫСКАНО %d / %d" % [_searched, _total], 11)
+	tv.add_child(loot_label)
 	tv.add_child(UITheme.dim_label("ЗДОРОВЬЕ %d%%" % int(GameState.player_health()), 11))
 
 	prompt_panel = PanelContainer.new()

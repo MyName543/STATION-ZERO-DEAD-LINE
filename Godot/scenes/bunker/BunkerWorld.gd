@@ -102,10 +102,15 @@ func _build_world() -> void:
 
 	player = PlayerCharacter.new()
 	player.position = Vector3(17.5, 0.05, 11.2)
+	if Coop.is_client():
+		player.position.x += 2.0
 	player.rotation.y = deg_to_rad(106)
 	add_child(player)
 	player.apply_equipment(GameState.equipment)
 	player.apply_state(GameState.player_state)
+	if Coop.is_client() and OS.has_environment("SZ_COOP_DEBUG"):
+		print("[COOP] bunker player health=%.0f state=%s" % [
+			player.health, str(GameState.player_state)])
 	player.interact_pressed.connect(_on_interact)
 	player.prompt_changed.connect(_on_prompt)
 	_spawn_pet()
@@ -391,7 +396,7 @@ func _build_board() -> void:
 			_mats["amber"], Vector3(deg_to_rad(90), 0, 0))
 	# Заголовок
 	var lbl := _label3d(g, "ЗАДАНИЯ", Vector3(0, 3.9, 0.2), 72, Color("#d99a34"))
-	lbl.outline_size = 14
+	lbl.outline_size = 3
 	# Лампа над доской
 	var lamp := OmniLight3D.new()
 	lamp.light_color = Color("#ffbf78")
@@ -450,11 +455,12 @@ func _build_generator() -> void:
 	var it := _interactable(self, Vector3(-14.5, 1.0, -5.6), "Осмотреть генератор", 3.0, "generator")
 	it.handler = func(_p): _open_generator()
 	var l := Label3D.new()
+	l.font = UITheme.label3d_font()
 	l.text = "ГЕНЕРАТОР"
 	l.font_size = 44
 	l.pixel_size = 0.007
 	l.modulate = Color("#d99a34")
-	l.outline_size = 10
+	l.outline_size = 3
 	l.outline_modulate = Color(0, 0, 0, 0.8)
 	l.position = Vector3(-14.5, 2.6, -6.2)
 	add_child(l)
@@ -502,11 +508,12 @@ func _build_train_point() -> void:
 	var it := _interactable(self, Vector3(4.5, 1.0, 2.5), "Сесть в состав «Гвоздь»", 3.4, "train")
 	it.handler = func(_p): _open_travel()
 	var l := Label3D.new()
+	l.font = UITheme.label3d_font()
 	l.text = "«ГВОЗДЬ»"
 	l.font_size = 48
 	l.pixel_size = 0.008
 	l.modulate = Color("#e0b34a")
-	l.outline_size = 12
+	l.outline_size = 3
 	l.outline_modulate = Color(0, 0, 0, 0.85)
 	l.position = Vector3(4.5, 2.3, 2.6)
 	add_child(l)
@@ -623,12 +630,13 @@ func _build_npcs() -> void:
 		n.rotation.y = deg_to_rad(float(s[1]))
 		add_child(n)
 		var tag := Label3D.new()
+		tag.font = UITheme.label3d_font()
 		tag.text = "%s · %s" % [p["name"], DataDB.get_role_name(p["role"])]
 		tag.font_size = 30
 		# 0.005 давал ~10 px на дистанции разговора — имя не читалось.
 		tag.pixel_size = 0.010
 		tag.modulate = Color("#cfc6ae")
-		tag.outline_size = 8
+		tag.outline_size = 3
 		tag.outline_modulate = Color(0, 0, 0, 0.85)
 		# Механик, охранник и медик стоят близко друг к другу. Их подписи на
 		# одной высоте накладывались и читались как мыльное пятно, поэтому
@@ -691,11 +699,12 @@ func _mesh_sphere(parent: Node3D, radius: float, pos: Vector3, mat: Material) ->
 
 func _label3d(parent: Node3D, text: String, pos: Vector3, size: int, color: Color) -> Label3D:
 	var l := Label3D.new()
+	l.font = UITheme.label3d_font()
 	l.text = text
 	l.font_size = size
 	l.pixel_size = 0.006
 	l.modulate = color
-	l.outline_size = 10
+	l.outline_size = 3
 	l.outline_modulate = Color(0, 0, 0, 0.85)
 	l.position = pos
 	parent.add_child(l)

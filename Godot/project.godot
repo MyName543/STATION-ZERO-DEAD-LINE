@@ -6,7 +6,7 @@ config_version=5
 
 config/name="STATION ZERO: DEAD LINE"
 config/description="Постапокалиптический симулятор управления бункером-депо и бронепоездом."
-config/version="0.1.15"
+config/version="0.1.16"
 run/main_scene="res://scenes/Boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://icon.png"

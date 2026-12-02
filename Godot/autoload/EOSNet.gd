@@ -89,7 +89,14 @@ func configure() -> void:
 			var data2 = JSON.parse_string(f2.get_as_text())
 			if typeof(data2) == TYPE_DICTIONARY:
 				for k in data2:
-					_creds[k] = data2[k]
+					# Пустой пользовательский конфиг не должен затирать
+					# рабочие ключи, встроенные в релизный exe.
+					var v = data2[k]
+					if k in ["product_id", "sandbox_id", "deployment_id",
+							"client_id", "client_secret", "encryption_key"] \
+							and str(v).strip_edges() == "":
+						continue
+					_creds[k] = v
 
 
 func credentials_ok() -> bool:

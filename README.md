@@ -5,7 +5,7 @@
 
 Репозиторий: <https://github.com/MyName543/STATION-ZERO-DEAD-LINE>
 
-Текущая локальная версия: **0.1.15** (публичный Latest — 0.1.10).
+Текущая локальная версия: **0.1.16** (публичный Latest — 0.1.10).
 
 ## Документация
 
@@ -177,11 +177,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.15
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.16
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.15.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.16.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -191,10 +191,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.15 `
-  "Build\releases\StationZero-v0.1.15.zip" `
+gh release create v0.1.16 `
+  "Build\releases\StationZero-v0.1.16.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.15" --notes "Что нового..."
+  --title "STATION ZERO v0.1.16" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в
@@ -247,6 +247,9 @@ gh release create v0.1.15 `
 - [x] Шрифт 0.1.15: MSDF отключён для UI, Inter снова растровый с
       oversampling, light hinting и авто-субпикселями; для 3D-подписей
       отдельный Inter3D с MSDF. Обводки уменьшены до 1–4 px.
+- [x] Релиз 0.1.16: исправлена упаковка EOS-ключей в exe (GUI-Godot больше
+      не откатывает конфиг до завершения экспорта); пустой
+      `user://eos_config.json` больше не затирает встроенные ключи.
 - [x] Главное меню переработано: живой шейдерный фон (туман, искры, дыхание
       лампы), действия в панели слева внизу, статус EOS, горячая клавиша Enter.
 - [x] Лаунчер: «Играть» — главная кнопка справа, проверка и обновление

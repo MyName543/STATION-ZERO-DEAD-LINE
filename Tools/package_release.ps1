@@ -36,6 +36,30 @@ $secretFile = Join-Path $build "eos_secret.json"
 $configFile = Join-Path $root "Godot\data\eos_config.json"
 $configBackup = Join-Path $build "eos_config.template.json"
 
+# Запускаем Godot через Start-Process -Wait: GUI-сборка (win64.exe) при
+# обычном & возвращает управление сразу, и секрет успевает откатиться до
+# того, как экспорт прочитает eos_config.json.
+function Invoke-Godot {
+    param([string[]]$GodotArgs, [string]$Name)
+
+    $quoted = foreach ($a in $GodotArgs) {
+        if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+    }
+    $out = Join-Path $build "godot_$Name.out.txt"
+    $err = Join-Path $build "godot_$Name.err.txt"
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    $proc = Start-Process -FilePath $Godot -ArgumentList ($quoted -join " ") `
+        -RedirectStandardOutput $out -RedirectStandardError $err `
+        -PassThru -Wait -WindowStyle Hidden
+    $text = @()
+    if (Test-Path -LiteralPath $out) { $text += (Get-Content -LiteralPath $out -Raw) }
+    if (Test-Path -LiteralPath $err) { $text += (Get-Content -LiteralPath $err -Raw) }
+    return [pscustomobject]@{
+        Code = $proc.ExitCode
+        Text = ($text -join "`n")
+    }
+}
+
 if (-not $SkipExport) {
     if (-not (Test-Path $secretFile)) {
         throw "Не найден Build\eos_secret.json. Положите туда реальные ключи EOS; в репозиторий их коммитить нельзя."
@@ -46,20 +70,25 @@ if (-not $SkipExport) {
     Copy-Item -LiteralPath $secretFile -Destination $configFile -Force
     try {
         Write-Host "== Импорт ресурсов ==" -ForegroundColor Cyan
-        & $Godot --headless --path "Godot" --import | Out-Null
-        & $Godot --headless --path "Launcher" --import | Out-Null
+        $importGame = Invoke-Godot @("--headless", "--path", "Godot", "--import") "import_game"
+        $importLauncher = Invoke-Godot @("--headless", "--path", "Launcher", "--import") "import_launcher"
+        if ($importGame.Code -ne 0 -or $importLauncher.Code -ne 0) {
+            throw "Импорт ресурсов Godot не удался."
+        }
 
         Write-Host "== Экспорт игры ==" -ForegroundColor Cyan
-        $gameExportLog = & $Godot --headless --path "Godot" --export-release "Windows Desktop" "..\Build\StationZero.exe" 2>&1
-        $gameExportLog | Write-Host
-        if ($LASTEXITCODE -ne 0 -or ($gameExportLog -join "`n") -match "Project export for preset .* failed|Встраивание PCK") {
+        $gameExport = Invoke-Godot @("--headless", "--path", "Godot",
+            "--export-release", "Windows Desktop", "..\Build\StationZero.exe") "export_game"
+        $gameExport.Text | Write-Host
+        if ($gameExport.Code -ne 0 -or $gameExport.Text -match "Project export for preset .* failed|Встраивание PCK") {
             throw "Экспорт игры не удался. Закройте запущенную StationZero.exe и повторите сборку."
         }
 
         Write-Host "== Экспорт лаунчера ==" -ForegroundColor Cyan
-        $launcherExportLog = & $Godot --headless --path "Launcher" --export-release "Windows Launcher" "..\Build\StationZeroLauncher.exe" 2>&1
-        $launcherExportLog | Write-Host
-        if ($LASTEXITCODE -ne 0 -or ($launcherExportLog -join "`n") -match "Project export for preset .* failed") {
+        $launcherExport = Invoke-Godot @("--headless", "--path", "Launcher",
+            "--export-release", "Windows Launcher", "..\Build\StationZeroLauncher.exe") "export_launcher"
+        $launcherExport.Text | Write-Host
+        if ($launcherExport.Code -ne 0 -or $launcherExport.Text -match "Project export for preset .* failed") {
             throw "Экспорт лаунчера не удался."
         }
 

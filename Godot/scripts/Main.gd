@@ -607,8 +607,8 @@ func _run_coop_auto_guest(_args: PackedStringArray) -> void:
 			await get_tree().create_timer(4.0).timeout
 			await _auto_shots("guest", 4)
 	elif _args.has("--city"):
-		await _auto_wait_scene("CityHub", 15.0)
-		await _auto_wait_scene("CityInterior", 15.0)
+		await _auto_wait_scene("CityHub", 30.0)
+		await _auto_wait_scene("CityInterior", 30.0)
 		await get_tree().create_timer(2.0).timeout
 		if current != null and current.has_method("debug_search_first"):
 			current.call("debug_search_first")

@@ -50,7 +50,17 @@ var _p2p_wait := 0.0
 var _p2p_warned := false
 var _p2p_host_id := ""
 var _p2p_attempt := 0
+var _p2p_relay_forced := false
+var _tunnel_active := false
+var _tunnel_updating := false
+var _tunnel_next := 0.0
+var _tunnel_seq := 0
+var _tunnel_last_seq := 0
+var _tunnel_msgs: Array[Dictionary] = []
 const P2P_SOCKET := "stationzero"
+const TUNNEL_INTERVAL := 0.8
+const TUNNEL_CHUNK := 800
+const TUNNEL_PREFIX := "SZ_T"
 var last_eos_log := ""
 var my_id := ""
 var peer_id := ""
@@ -352,6 +362,8 @@ func host_session(display_name: String) -> bool:
 	state = S.HOSTING
 	code_generated.emit(lobby_code)
 	_log("Сеанс создан. Код: %s" % lobby_code)
+	if OS.has_environment("SZ_COOP_FORCE_TUNNEL"):
+		_activate_tunnel("принудительный тест")
 	return true
 
 
@@ -459,13 +471,16 @@ func join_session(code: String, display_name: String) -> bool:
 				break
 	_p2p_host_id = host_id
 	_p2p_attempt = 0
-	if not _start_p2p_client(host_id):
-		join_result.emit(false, "EOS P2P: не удалось подключиться к хосту.")
-		state = S.ERROR
-		session_state_changed.emit()
-		return false
 	state = S.JOINING
 	session_state_changed.emit()
+	if OS.has_environment("SZ_COOP_FORCE_TUNNEL"):
+		_activate_tunnel("принудительный тест")
+	else:
+		if not _start_p2p_client(host_id):
+			join_result.emit(false, "EOS P2P: не удалось подключиться к хосту.")
+			state = S.ERROR
+			session_state_changed.emit()
+			return false
 	_log("Подключено к лобби. Устанавливаю EOS P2P-канал...")
 	_handshake_cd = 0.0
 	return true
@@ -473,6 +488,144 @@ func join_session(code: String, display_name: String) -> bool:
 
 func _send_hello() -> void:
 	send({"t": "hello", "name": my_name, "id": my_id})
+
+
+func _force_p2p_relay() -> void:
+	if _p2p_relay_forced:
+		return
+	_p2p_relay_forced = true
+	var res := EOS.P2P.P2PInterface.set_relay_control(EOS.P2P.RelayControl.ForceRelays)
+	_log("EOS P2P: пробую relay-серверы (%s)..." % EOS.result_str(res))
+
+
+## Резервный EOS-канал через атрибуты лобби. Медленный (~1 обновление/с),
+## но работает там, где P2P/TURN заблокированы, и не требует IP-адресов.
+func _activate_tunnel(reason: String) -> void:
+	if _tunnel_active or _lobby == null or not _lobby.is_valid():
+		return
+	_tunnel_active = true
+	_p2p_wait = 0.0
+	_p2p_warned = false
+	if _p2p_peer != null:
+		_p2p_peer.close()
+		_p2p_peer = null
+	_p2p_connected = false
+	_tunnel_msgs.clear()
+	_tunnel_next = 0.0
+	_tunnel_seq = 0
+	_tunnel_last_seq = 0
+	_log("EOS P2P недоступен (%s). Включён резервный EOS-канал через лобби; он медленнее." % reason)
+	if state == S.JOINING:
+		_send_hello()
+
+
+func _tunnel_peer_id() -> String:
+	if _lobby == null or not _lobby.is_valid():
+		return ""
+	for m in _lobby.members:
+		if str(m.product_user_id) != my_id:
+			return str(m.product_user_id)
+	return ""
+
+
+func _tunnel_key(msg: Dictionary) -> String:
+	match str(msg.get("t", "")):
+		"tp":
+			return "tp"
+		"state":
+			return "state"
+		"scene":
+			return "scene"
+		"bag":
+			return "bag"
+		"exp_time":
+			return "exp_time"
+		"exp_enemy_state":
+			return "exp_enemy_state:%s" % str(msg.get("id", ""))
+		_:
+			return ""
+
+
+func _tunnel_enqueue(msg: Dictionary) -> void:
+	var key := _tunnel_key(msg)
+	if key != "":
+		for i in range(_tunnel_msgs.size() - 1, -1, -1):
+			if _tunnel_key(_tunnel_msgs[i]) == key:
+				_tunnel_msgs.remove_at(i)
+				break
+	_tunnel_msgs.append(msg)
+	while _tunnel_msgs.size() > 64:
+		_tunnel_msgs.pop_front()
+
+
+func _tunnel_flush() -> void:
+	if not _tunnel_active or _tunnel_updating or _lobby == null or not _lobby.is_valid():
+		return
+	var now := Time.get_ticks_msec() / 1000.0
+	if now < _tunnel_next:
+		return
+	if _tunnel_msgs.is_empty():
+		return
+	_tunnel_next = now + TUNNEL_INTERVAL
+	var payload := JSON.stringify({"seq": _tunnel_seq + 1, "msgs": _tunnel_msgs})
+	_tunnel_seq += 1
+	_tunnel_msgs.clear()
+	var total := maxi(1, ceili(payload.length() / float(TUNNEL_CHUNK)))
+	for i in total:
+		var start := i * TUNNEL_CHUNK
+		var part := payload.substr(start, TUNNEL_CHUNK)
+		_lobby.add_current_member_attribute("%s%d" % [TUNNEL_PREFIX, i], part,
+			EOS.Lobby.LobbyAttributeVisibility.Public)
+	_lobby.add_current_member_attribute(TUNNEL_PREFIX + "M",
+		"%d|%d" % [_tunnel_seq, total], EOS.Lobby.LobbyAttributeVisibility.Public)
+	_tunnel_updating = true
+	var ok: bool = await _lobby.update_async()
+	_tunnel_updating = false
+	if not ok:
+		_log("EOS-лобби-канал: не удалось отправить пакет.")
+
+
+func _tunnel_receive() -> void:
+	if not _tunnel_active or _lobby == null or not _lobby.is_valid():
+		return
+	var peer := _tunnel_peer_id()
+	if peer == "":
+		return
+	var member = _lobby.get_member_by_product_user_id(peer)
+	if member == null:
+		return
+	var manifest := ""
+	for attr in member.attributes:
+		if str(attr.get("key", "")) == TUNNEL_PREFIX + "M":
+			manifest = str(attr.get("value", ""))
+			break
+	if manifest == "":
+		return
+	var bits := manifest.split("|")
+	if bits.size() != 2:
+		return
+	var seq := int(bits[0])
+	var total := int(bits[1])
+	if seq <= _tunnel_last_seq or total <= 0 or total > 64:
+		return
+	var payload := ""
+	for i in total:
+		var want := "%s%d" % [TUNNEL_PREFIX, i]
+		var found := ""
+		for attr in member.attributes:
+			if str(attr.get("key", "")) == want:
+				found = str(attr.get("value", ""))
+				break
+		if found == "":
+			return
+		payload += found
+	var data = JSON.parse_string(payload)
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	_tunnel_last_seq = seq
+	for m in data.get("msgs", []):
+		if typeof(m) == TYPE_DICTIONARY:
+			_route(m)
 
 
 func _start_p2p_host() -> bool:
@@ -611,6 +764,7 @@ func _reset_session() -> void:
 	_p2p_warned = false
 	_p2p_host_id = ""
 	_p2p_attempt = 0
+	_p2p_relay_forced = false
 	peer_name = ""
 	peer_id = ""
 	lobby_code = ""
@@ -641,6 +795,9 @@ func _reset_session() -> void:
 ## Один словарь-сообщение. P2P-канал надёжный.
 func send(msg: Dictionary) -> void:
 	if not is_session_connected() and state != S.HOSTING and state != S.JOINING:
+		return
+	if _tunnel_active:
+		_tunnel_enqueue(msg)
 		return
 	var bytes := JSON.stringify(msg).to_utf8_buffer()
 	_send_raw(bytes)
@@ -804,6 +961,7 @@ func _process(delta: float) -> void:
 	if not loopback:
 		_poll_p2p()
 		_flush_p2p_queue()
+		_tunnel_flush()
 		if not _p2p_connected and _p2p_peer != null:
 			var waiting := state == S.JOINING \
 				or (state == S.HOSTING and _lobby != null and _lobby.is_valid() \
@@ -815,9 +973,14 @@ func _process(delta: float) -> void:
 				if state == S.JOINING and _p2p_attempt < 2 and _p2p_wait >= 8.0:
 					_p2p_attempt += 1
 					_p2p_wait = 0.0
+					_force_p2p_relay()
 					_log("EOS P2P: повторная попытка %d/3..." % (_p2p_attempt + 1))
 					_start_p2p_client(_p2p_host_id)
-				elif _p2p_wait >= 20.0 and not _p2p_warned:
+				elif state == S.HOSTING and _p2p_wait >= 8.0:
+					_force_p2p_relay()
+				if _p2p_wait >= 12.0 and not _tunnel_active:
+					_activate_tunnel("P2P не ответил")
+				elif _p2p_wait >= 20.0 and not _p2p_warned and not _tunnel_active:
 					_p2p_warned = true
 					last_error = "EOS P2P не установил канал за 20 секунд. " \
 						+ "Проверьте сеть и пересоздайте сеанс."
@@ -875,6 +1038,7 @@ func _process(delta: float) -> void:
 # EOS-события лобби
 # ---------------------------------------------------------------------------
 func _on_lobby_updated() -> void:
+	_tunnel_receive()
 	if _lobby != null and state == S.HOSTING:
 		# Гость мог войти в лобби раньше, чем прислал hello: ждём hello.
 		if _lobby.members.size() >= 2:

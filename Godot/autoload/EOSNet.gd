@@ -1,9 +1,9 @@
 extends Node
 ## EOSNet — транспорт кооператива на Epic Online Services.
 ## Плагин EOSG даёт лобби EOS с подключением по коду (join-by-ID) и
-## RTC data channel внутри комнаты — это и есть канал данных игры.
+## EOS P2P-сокет (EOSGMultiplayerPeer) для данных игры. RTC не используется.
 ## Игрокам не нужен Epic Games Launcher: вход анонимный (Device ID).
-##
+## 
 ## Ключи продукта Epic берутся из data/eos_config.json (в сборке) и
 ## user://eos_config.json (локальное переопределение). Без них EOS не
 ## инициализируется — это требование Epic, а не костыль.
@@ -27,11 +27,10 @@ enum S { OFF, NO_CREDS, INITIALIZING, LOGGING_IN, READY, HOSTING, JOINING, CONNE
 const CONFIG_RES := "res://data/eos_config.json"
 const CONFIG_USER := "user://eos_config.json"
 const BUCKET := "station-zero-coop"
-## EOS.RTCData.MAX_PACKET_SIZE_BYTES = 1170. Заголовок куска занимает 13 байт,
-## поэтому полезные данные держим заметно ниже лимита.
-const RTC_CHUNK := 1000
+## P2P режет большие сообщения на куски; заголовок куска занимает 13 байт.
+## 500 байт оставляют запас под лимит пакета EOS P2P.
+const P2P_CHUNK := 500
 const LOOPBACK_PORT := 31255
-const DIRECT_PORT := 31257
 const HANDSHAKE_RETRY := 0.7
 const CODE_ATTR := "STATION_CODE"
 const FRIEND_CODE_LEN := 5
@@ -39,13 +38,15 @@ const FRIEND_ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 var state: S = S.OFF
 var loopback := false
-var direct := false
 var _platform_ready := false
-var _rtc_queue: Array[PackedByteArray] = []
-var _rtc_queue_bytes := 0
-var _rtc_queue_logged := false
-var _rtc_wait := 0.0
-var _rtc_warned := false
+var _p2p_queue: Array[PackedByteArray] = []
+var _p2p_queue_bytes := 0
+var _p2p_queue_logged := false
+var _p2p_peer = null
+var _p2p_connected := false
+var _p2p_wait := 0.0
+var _p2p_warned := false
+const P2P_SOCKET := "stationzero"
 var last_eos_log := ""
 var my_id := ""
 var peer_id := ""
@@ -165,66 +166,7 @@ func is_session_connected() -> bool:
 
 
 func is_hosting() -> bool:
-	return loopback or direct or (is_session_connected() and _lobby != null and _lobby.is_owner())
-
-
-## Прямое подключение по IP: не требует лобби EOS и работает в локальной сети
-## или через Radmin/ZeroTier. Это запасной путь, когда Lobby в продукте Epic
-## ещё не разрешён (AccessDenied при создании лобби).
-func host_direct(display_name: String, port := DIRECT_PORT) -> bool:
-	my_name = display_name
-	loopback = false
-	direct = true
-	_reset_session()
-	direct = true
-	_enet = ENetConnection.new()
-	var err := _enet.create_host_bound("*", port, 2)
-	if err != OK:
-		last_error = "Не удалось открыть порт %d." % port
-		state = S.ERROR
-		session_state_changed.emit()
-		return false
-	my_id = "host"
-	lobby_code = "%s:%d" % [_local_ip(), port]
-	state = S.HOSTING
-	code_generated.emit(lobby_code)
-	_log("Прямой сеанс: %s" % lobby_code)
-	return true
-
-
-func join_direct(code: String, display_name: String) -> bool:
-	my_name = display_name
-	loopback = false
-	direct = true
-	var clean := code.strip_edges()
-	if not clean.contains(":"):
-		last_error = "Нужен адрес вида 192.168.1.10:31257."
-		state = S.ERROR
-		session_state_changed.emit()
-		return false
-	var host := clean.get_slice(":", 0)
-	var port := clean.get_slice(":", 1).to_int()
-	if host == "" or port <= 0:
-		last_error = "Некорректный адрес сеанса."
-		state = S.ERROR
-		session_state_changed.emit()
-		return false
-	_reset_session()
-	direct = true
-	_enet = ENetConnection.new()
-	_enet.create_host()
-	my_id = "guest"
-	_enet_peer = _enet.connect_to_host(host, port, 1)
-	if _enet_peer == null:
-		last_error = "Не удалось подключиться к %s." % clean
-		state = S.ERROR
-		session_state_changed.emit()
-		return false
-	state = S.JOINING
-	_handshake_cd = 0.0
-	session_state_changed.emit()
-	_log("Прямое подключение к %s..." % clean)
-	return true
+	return loopback or (is_session_connected() and _lobby != null and _lobby.is_owner())
 
 
 ## Короткий код для друга: только заглавные буквы, без похожих I/O.
@@ -237,16 +179,6 @@ func _make_friend_code() -> String:
 	for i in FRIEND_CODE_LEN:
 		code += FRIEND_ALPHABET[rng.randi_range(0, FRIEND_ALPHABET.length() - 1)]
 	return code
-
-
-func _local_ip() -> String:
-	for addr in IP.get_local_addresses():
-		if addr.contains(":"):
-			continue
-		if addr.begins_with("127.") or addr.begins_with("169.254."):
-			continue
-		return addr
-	return "127.0.0.1"
 
 
 ## Проходит инициализацию EOS и анонимный вход. Возвращает true, когда
@@ -320,6 +252,14 @@ func ensure_ready() -> bool:
 		return false
 
 	my_id = HAuth.product_user_id
+	# Разрешаем EOS relay: если прямой UDP между игроками недоступен,
+	# P2P-соединение всё равно установится через инфраструктуру Epic.
+	var relay_mode := EOS.P2P.RelayControl.AllowRelays
+	if OS.has_environment("SZ_COOP_FORCE_RELAY"):
+		relay_mode = EOS.P2P.RelayControl.ForceRelays
+	var relay_res := EOS.P2P.P2PInterface.set_relay_control(relay_mode)
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		print("[EOS] P2P relay control: %s" % EOS.result_str(relay_res))
 	state = S.READY
 	session_state_changed.emit()
 	_log("EOS готов. Ваш ID: %s" % my_id)
@@ -332,7 +272,6 @@ func ensure_ready() -> bool:
 ## Хост: создаёт лобби EOS (или слушает ENet в loopback) и показывает код.
 func host_session(display_name: String) -> bool:
 	my_name = display_name
-	direct = false
 	if not await ensure_ready():
 		return false
 	_reset_session()
@@ -354,16 +293,13 @@ func host_session(display_name: String) -> bool:
 	var opts := EOS.Lobby.CreateLobbyOptions.new()
 	opts.bucket_id = BUCKET
 	opts.max_lobby_members = 2
-	opts.enable_rtc_room = true
+	opts.enable_rtc_room = false
 	opts.enable_join_by_id = true
 	opts.allow_invites = false
 	# Join-by-ID — единственный способ войти по коду. InviteOnly оставлял
 	# друга за дверью, если он не получил нативное приглашение.
 	opts.permission_level = EOS.Lobby.LobbyPermissionLevel.PublicAdvertised
 	opts.presence_enabled = false
-	# Без этого флага в RTC-комнате не поднимается data channel, и лобби
-	# синхронизирует только состав, но не сообщения игры.
-	opts.local_rtc_options = HLobbies.local_rtc_options
 	var lobby: HLobby = null
 	# Разные политики лобби: иногда PublicAdvertised закрыт политикой
 	# продукта, а JoinViaPresence/InviteOnly разрешены.
@@ -376,13 +312,12 @@ func host_session(display_name: String) -> bool:
 		if lobby != null and lobby.is_valid():
 			break
 	if lobby == null or not lobby.is_valid():
-		last_error = "EOS: не удалось создать лобби (AccessDenied). Включите Lobby в Client Policy продукта или используйте прямое подключение по IP."
+		last_error = "EOS: не удалось создать лобби (AccessDenied). Проверьте Client Policy продукта."
 		state = S.ERROR
 		session_state_changed.emit()
 		_log(last_error)
 		return false
 	_lobby = lobby
-	_lobby.rtc_data_received.connect(_on_rtc_data)
 	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
 	_lobby.lobby_updated.connect(_on_lobby_updated)
 	# Публичный короткий код, по которому гость найдёт лобби поиском.
@@ -394,22 +329,21 @@ func host_session(display_name: String) -> bool:
 	await main_tick
 	my_id = HAuth.product_user_id
 	lobby_code = friend_code if friend_code != "" else lobby.lobby_id
+	if not _start_p2p_host():
+		last_error = "EOS P2P: не удалось открыть сокет."
+		state = S.ERROR
+		session_state_changed.emit()
+		_log(last_error)
+		return false
 	state = S.HOSTING
 	code_generated.emit(lobby_code)
 	_log("Сеанс создан. Код: %s" % lobby_code)
-	if OS.has_environment("SZ_COOP_DEBUG"):
-		print("[EOS] host lobby: enabled=%s room=%s connected=%s members=%d" % [
-			str(_lobby.rtc_room_enabled), _lobby.rtc_room_name,
-			str(_lobby.rtc_room_connected), _lobby.members.size()])
-	# RTC-комната хоста подключится, когда войдёт гость. Не ждём её здесь:
-	# иначе хост простаивает 6 секунд и может закончить сцену раньше гостя.
 	return true
 
 
 ## Гость: подключается по коду сеанса.
 func join_session(code: String, display_name: String) -> bool:
 	my_name = display_name
-	direct = false
 	var clean := code.strip_edges()
 	if clean == "":
 		join_result.emit(false, "Введите код сеанса.")
@@ -465,45 +399,112 @@ func join_session(code: String, display_name: String) -> bool:
 		session_state_changed.emit()
 		return false
 	_lobby = lobby
-	_lobby.rtc_data_received.connect(_on_rtc_data)
 	_lobby.kicked_from_lobby.connect(_on_lobby_kicked)
 	_lobby.lobby_updated.connect(_on_lobby_updated)
 	my_id = HAuth.product_user_id
 	lobby_code = clean
+	var host_id := str(_lobby.owner_product_user_id)
+	if host_id == "":
+		for m in _lobby.members:
+			if str(m.product_user_id) != my_id:
+				host_id = str(m.product_user_id)
+				break
+	if not _start_p2p_client(host_id):
+		join_result.emit(false, "EOS P2P: не удалось подключиться к хосту.")
+		state = S.ERROR
+		session_state_changed.emit()
+		return false
 	state = S.JOINING
 	session_state_changed.emit()
-	_log("Подключено к лобби. Ждём RTC-канал и знакомимся...")
-	await _await_rtc_room()
+	_log("Подключено к лобби. Устанавливаю EOS P2P-канал...")
 	_handshake_cd = 0.0
 	return true
 
 
-## RTC-комната поднимается асинхронно уже после создания/входа в лобби.
-## Пока data channel не готов, hello уйдёт в пустоту — поэтому ждём.
-func _await_rtc_room(timeout := 6.0) -> bool:
-	if loopback or direct:
-		return true
-	if _lobby == null or not _lobby.is_valid():
-		return false
-	if OS.has_environment("SZ_COOP_DEBUG"):
-		print("[EOS] rtc wait: enabled=%s room=%s connected=%s members=%d" % [
-			str(_lobby.rtc_room_enabled), _lobby.rtc_room_name,
-			str(_lobby.rtc_room_connected), _lobby.members.size()])
-	var left := timeout
-	while left > 0.0:
-		if _lobby.rtc_room_connected:
-			return true
-		await get_tree().create_timer(0.1).timeout
-		left -= 0.1
-		if OS.has_environment("SZ_COOP_DEBUG") and int(left * 10.0) % 20 == 0:
-			print("[EOS] rtc still waiting: connected=%s room=%s members=%d" % [
-				str(_lobby.rtc_room_connected), _lobby.rtc_room_name,
-				_lobby.members.size()])
-	return false
-
-
 func _send_hello() -> void:
 	send({"t": "hello", "name": my_name, "id": my_id})
+
+
+func _start_p2p_host() -> bool:
+	_p2p_peer = EOSGMultiplayerPeer.new()
+	_p2p_peer.set_is_polling(false)
+	_p2p_peer.set_auto_accept_connection_requests(true)
+	_p2p_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
+	_p2p_peer.peer_connected.connect(_on_p2p_peer_connected)
+	_p2p_peer.peer_disconnected.connect(_on_p2p_peer_disconnected)
+	var err: int = _p2p_peer.create_server(P2P_SOCKET)
+	if err != OK:
+		_log("EOS P2P: create_server error %d" % err)
+		_p2p_peer = null
+		return false
+	_p2p_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
+	_log("EOS P2P: сервер открыт (mode=%d)." % int(_p2p_peer.get_transfer_mode()))
+	return true
+
+
+func _start_p2p_client(host_id: String) -> bool:
+	if host_id.strip_edges() == "":
+		_log("EOS P2P: не известен Product User ID хоста.")
+		return false
+	_p2p_peer = EOSGMultiplayerPeer.new()
+	_p2p_peer.set_is_polling(false)
+	_p2p_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
+	_p2p_peer.peer_connected.connect(_on_p2p_peer_connected)
+	_p2p_peer.peer_disconnected.connect(_on_p2p_peer_disconnected)
+	var err: int = _p2p_peer.create_client(P2P_SOCKET, host_id)
+	if err != OK:
+		_log("EOS P2P: create_client error %d" % err)
+		_p2p_peer = null
+		return false
+	_p2p_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
+	_log("EOS P2P: клиент подключается к %s (mode=%d)..." % [
+		host_id, int(_p2p_peer.get_transfer_mode())])
+	return true
+
+
+func _on_p2p_peer_connected(peer_id: int) -> void:
+	_p2p_connected = true
+	_p2p_wait = 0.0
+	_p2p_warned = false
+	_log("EOS P2P: соединение установлено (peer %d)." % peer_id)
+	_flush_p2p_queue()
+	if state == S.JOINING:
+		_send_hello()
+
+
+func _on_p2p_peer_disconnected(peer_id: int) -> void:
+	_log("EOS P2P: peer %d отключился." % peer_id)
+	_p2p_connected = false
+	if state == S.CONNECTED:
+		var was := is_session_connected()
+		_reset_session()
+		state = S.OFF
+		session_state_changed.emit()
+		if was:
+			peer_left.emit("Напарник отключился.")
+
+
+func _poll_p2p() -> void:
+	if _p2p_peer == null:
+		return
+	var peer = _p2p_peer
+	peer.poll()
+	var count: int = peer.get_available_packet_count()
+	while count > 0 and _p2p_peer == peer:
+		var packet: PackedByteArray = peer.get_packet()
+		if packet.size() > 0 and packet[0] == 1:
+			_handle_chunk(packet)
+		else:
+			_deliver(packet)
+		count -= 1
+	if _p2p_peer != peer:
+		return
+	if not _p2p_connected \
+			and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED \
+			and state == S.JOINING:
+		_p2p_connected = true
+		_flush_p2p_queue()
+		_send_hello()
 
 
 func shutdown() -> void:
@@ -530,7 +531,6 @@ func leave_session(reason := "") -> void:
 	if was_connected:
 		send({"t": "bye", "reason": reason})
 	_reset_session()
-	direct = false
 	state = S.OFF
 	session_state_changed.emit()
 	if was_connected:
@@ -539,11 +539,15 @@ func leave_session(reason := "") -> void:
 
 func _reset_session() -> void:
 	_chunks.clear()
-	_rtc_queue.clear()
-	_rtc_queue_bytes = 0
-	_rtc_queue_logged = false
-	_rtc_wait = 0.0
-	_rtc_warned = false
+	_p2p_queue.clear()
+	_p2p_queue_bytes = 0
+	_p2p_queue_logged = false
+	if _p2p_peer != null:
+		_p2p_peer.close()
+		_p2p_peer = null
+	_p2p_connected = false
+	_p2p_wait = 0.0
+	_p2p_warned = false
 	peer_name = ""
 	peer_id = ""
 	lobby_code = ""
@@ -552,8 +556,6 @@ func _reset_session() -> void:
 	if _enet != null:
 		_enet = null
 	if _lobby != null:
-		if _lobby.rtc_data_received.is_connected(_on_rtc_data):
-			_lobby.rtc_data_received.disconnect(_on_rtc_data)
 		if _lobby.kicked_from_lobby.is_connected(_on_lobby_kicked):
 			_lobby.kicked_from_lobby.disconnect(_on_lobby_kicked)
 		if _lobby.lobby_updated.is_connected(_on_lobby_updated):
@@ -573,7 +575,7 @@ func _reset_session() -> void:
 # ---------------------------------------------------------------------------
 # Отправка
 # ---------------------------------------------------------------------------
-## Один словарь-сообщение. Канал гарантирует доставку (надёжный/RTC reliable).
+## Один словарь-сообщение. P2P-канал надёжный.
 func send(msg: Dictionary) -> void:
 	if not is_session_connected() and state != S.HOSTING and state != S.JOINING:
 		return
@@ -582,94 +584,75 @@ func send(msg: Dictionary) -> void:
 
 
 func _send_raw(bytes: PackedByteArray) -> void:
-	if loopback or direct or _lobby == null:
+	if loopback or _lobby == null:
 		if _enet_peer != null:
 			# В Godot 4 ENetPacketPeer.put_packet принимает только пакет:
 			# канал и надёжность задаются самим peer/соединением.
 			_enet_peer.put_packet(bytes)
 		return
-	if bytes.size() <= RTC_CHUNK:
-		_rtc_send(bytes)
+	if bytes.size() <= P2P_CHUNK:
+		_p2p_send(bytes)
 		return
 	# Куски для больших сообщений: [byte 1][u32 id][u32 part][u32 total][data]
 	var id := randi()
-	var total := ceili(bytes.size() / float(RTC_CHUNK))
+	var total := ceili(bytes.size() / float(P2P_CHUNK))
 	for i in total:
 		var buf := StreamPeerBuffer.new()
 		buf.put_u8(1)
 		buf.put_u32(id)
 		buf.put_u32(i)
 		buf.put_u32(total)
-		buf.put_data(bytes.slice(i * RTC_CHUNK, mini(bytes.size(), (i + 1) * RTC_CHUNK)))
-		_rtc_send(buf.data_array)
+		buf.put_data(bytes.slice(i * P2P_CHUNK, mini(bytes.size(), (i + 1) * P2P_CHUNK)))
+		_p2p_send(buf.data_array)
 
 
-func _rtc_send(bytes: PackedByteArray) -> void:
-	if _lobby == null or not _lobby.is_valid():
+func _p2p_send(bytes: PackedByteArray) -> void:
+	if _p2p_peer == null:
 		return
-	if _lobby.rtc_room_connected and _lobby.rtc_send_data_raw(bytes):
-		return
-	# Комната RTC поднимается позже лобби. Не теряем hello/welcome и первый
-	# снимок: держим пакеты в очереди и отправим, когда канал откроется.
-	if _rtc_queue_bytes == 0:
-		_rtc_queue_logged = false
-	if _rtc_queue_bytes + bytes.size() > 8_000_000:
-		_rtc_queue.clear()
-		_rtc_queue_bytes = 0
-		_log("RTC: очередь переполнена, ждём канал.")
-	_rtc_queue.append(bytes)
-	_rtc_queue_bytes += bytes.size()
-	if not _rtc_queue_logged:
-		_rtc_queue_logged = true
-		_log("RTC: комната ещё не готова, сообщения ждут.")
-
-
-func _flush_rtc_queue() -> void:
-	if _rtc_queue.is_empty() or _lobby == null or not _lobby.is_valid():
-		return
-	if not _lobby.rtc_room_connected:
-		return
-	while not _rtc_queue.is_empty():
-		var bytes: PackedByteArray = _rtc_queue[0]
-		if not _lobby.rtc_send_data_raw(bytes):
+	if _p2p_connected \
+			and _p2p_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+		if _p2p_peer.get_active_mode() == EOS.P2P.Mode.Server:
+			_p2p_peer.set_target_peer(0)
+		else:
+			_p2p_peer.set_target_peer(1)
+		if _p2p_peer.put_packet(bytes) == OK:
 			return
-		_rtc_queue.pop_front()
-		_rtc_queue_bytes = maxi(0, _rtc_queue_bytes - bytes.size())
-	if _rtc_queue_bytes == 0:
-		_rtc_queue_logged = false
-		_log("RTC: канал готов, очередь отправлена.")
+	# Канал P2P ещё поднимается. Не теряем hello/welcome и первый снимок:
+	# держим пакеты в очереди и отправим, когда соединение откроется.
+	if _p2p_queue_bytes == 0:
+		_p2p_queue_logged = false
+	if _p2p_queue_bytes + bytes.size() > 8_000_000:
+		_p2p_queue.clear()
+		_p2p_queue_bytes = 0
+		_log("EOS P2P: очередь переполнена, ждём канал.")
+	_p2p_queue.append(bytes)
+	_p2p_queue_bytes += bytes.size()
+	if not _p2p_queue_logged:
+		_p2p_queue_logged = true
+		_log("EOS P2P: канал ещё не готов, сообщения ждут.")
+
+
+func _flush_p2p_queue() -> void:
+	if _p2p_queue.is_empty() or _p2p_peer == null or not _p2p_connected:
+		return
+	while not _p2p_queue.is_empty():
+		var bytes: PackedByteArray = _p2p_queue[0]
+		if _p2p_peer.get_active_mode() == EOS.P2P.Mode.Server:
+			_p2p_peer.set_target_peer(0)
+		else:
+			_p2p_peer.set_target_peer(1)
+		if _p2p_peer.put_packet(bytes) != OK:
+			return
+		_p2p_queue.pop_front()
+		_p2p_queue_bytes = maxi(0, _p2p_queue_bytes - bytes.size())
+	if _p2p_queue_bytes == 0:
+		_p2p_queue_logged = false
+		_log("EOS P2P: канал готов, очередь отправлена.")
 
 
 # ---------------------------------------------------------------------------
 # Приём
 # ---------------------------------------------------------------------------
-func _on_rtc_data(data: Variant) -> void:
-	# Колбэк EOS приходит из сетевого потока. Любые сигналы Godot из него
-	# запрещены, иначе гость «подключён», но не получает ни сцены, ни снимки:
-	# движок молча отклоняет emit_signalp() из чужого потока. Разбираем пакет
-	# в главном потоке, сохраняя порядок через очередь call_deferred.
-	if OS.get_thread_caller_id() != OS.get_main_thread_id():
-		call_deferred("_on_rtc_data_main", data)
-		return
-	_on_rtc_data_main(data)
-
-
-func _on_rtc_data_main(data: Variant) -> void:
-	var bytes := PackedByteArray()
-	if typeof(data) == TYPE_PACKED_BYTE_ARRAY:
-		bytes = data
-	elif typeof(data) == TYPE_DICTIONARY and data.has("data"):
-		var d = data["data"]
-		if typeof(d) == TYPE_PACKED_BYTE_ARRAY:
-			bytes = d
-	if bytes.is_empty():
-		return
-	if bytes[0] == 1:
-		_handle_chunk(bytes)
-	else:
-		_deliver(bytes)
-
-
 func _handle_chunk(bytes: PackedByteArray) -> void:
 	if bytes.size() <= 13:
 		return
@@ -718,7 +701,7 @@ func _route(msg: Dictionary) -> void:
 				session_state_changed.emit()
 				peer_joined.emit(peer_name)
 			elif state == S.CONNECTED:
-				# Повторный hello: первый welcome мог потеряться в RTC.
+				# Повторный hello: первый welcome мог потеряться в P2P.
 				send({"t": "welcome", "name": my_name})
 			join_result.emit(true, "")
 		"welcome":
@@ -755,26 +738,29 @@ func _process(delta: float) -> void:
 	# Всегда главный поток. Корутины EOS ждут этот сигнал, чтобы не трогать
 	# SceneTree и сигналы из сетевого потока SDK.
 	main_tick.emit()
-	if _lobby != null and _lobby.is_valid():
-		_flush_rtc_queue()
-		var waiting_rtc := not _lobby.rtc_room_connected and not loopback and not direct \
-			and (_lobby.members.size() >= 2 or state == S.JOINING)
-		if waiting_rtc:
-			_rtc_wait += delta
-			if _rtc_wait >= 12.0 and not _rtc_warned:
-				_rtc_warned = true
-				_log("EOS RTC не установил канал за 12 секунд. "
-					+ "Проверьте сеть/VPN или откройте «EOS не работает?» → прямое подключение.")
-		else:
-			_rtc_wait = 0.0
+	if not loopback:
+		_poll_p2p()
+		_flush_p2p_queue()
+		if not _p2p_connected and _p2p_peer != null:
+			var waiting := state == S.JOINING \
+				or (state == S.HOSTING and _lobby != null and _lobby.is_valid() \
+					and _lobby.members.size() >= 2)
+			if waiting:
+				_p2p_wait += delta
+				if _p2p_wait >= 20.0 and not _p2p_warned:
+					_p2p_warned = true
+					last_error = "EOS P2P не установил канал за 20 секунд. " \
+						+ "Проверьте сеть и пересоздайте сеанс."
+					_log(last_error)
+			else:
+				_p2p_wait = 0.0
 	# Пока гость не получил welcome, повторяем hello: первый пакет мог уйти
-	# раньше, чем RTC-комната успела открыться.
+	# раньше, чем P2P-канал успел открыться.
 	if state == S.JOINING:
 		_handshake_cd -= delta
 		if _handshake_cd <= 0.0:
 			_handshake_cd = HANDSHAKE_RETRY
-			var rtc_ready := loopback or direct or (_lobby != null and _lobby.rtc_room_connected)
-			if rtc_ready:
+			if loopback or _p2p_connected:
 				_send_hello()
 	if _enet == null:
 		return

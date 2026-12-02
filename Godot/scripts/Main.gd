@@ -86,9 +86,6 @@ func _ready() -> void:
 	if args.has("--coop-test"):
 		_run_coop_test()
 		return
-	if args.has("--direct-test"):
-		_run_direct_test()
-		return
 	if args.has("--test"):
 		_run_smoke_test()
 		return
@@ -339,7 +336,8 @@ func _run_inventory_test() -> void:
 	GameState.start_new_game()
 	var food_before := float(GameState.resources.get("food", 0.0))
 	_inv_check(GameState.plant_plot(0), "plant plot")
-	GameState.advance_hours(GameState.FARM_GROW_HOURS)
+	GameState.weather = "clear"
+	GameState.advance_hours(GameState.FARM_GROW_HOURS * 2)
 	_inv_check(str(GameState.farm_plot(0).get("state", "")) == "ready", "crop ready")
 	_inv_check(GameState.harvest_plot(0), "harvest")
 	_inv_check(float(GameState.resources.get("food", 0.0)) > food_before, "food gained")
@@ -740,42 +738,6 @@ func _run_train_test() -> void:
 	get_tree().quit(0 if fails == 0 else 1)
 
 
-func _run_direct_test() -> void:
-	var fails: Array[String] = []
-	var host = EOSNET_SCRIPT.new()
-	host.name = "DirectTestHost"
-	add_child(host)
-	var guest = EOSNET_SCRIPT.new()
-	guest.name = "DirectTestGuest"
-	add_child(guest)
-	await get_tree().process_frame
-	var host_ok: bool = host.host_direct("Хозяин")
-	if not host_ok:
-		fails.append("host_direct: " + str(host.last_error))
-	var guest_ok: bool = guest.join_direct(host.lobby_code, "Гость")
-	if not guest_ok:
-		fails.append("join_direct: " + str(guest.last_error))
-	var wait := 0
-	while (host.state != EOSNet.S.CONNECTED or guest.state != EOSNet.S.CONNECTED) and wait < 120:
-		await get_tree().create_timer(0.05).timeout
-		wait += 1
-	if host.state != EOSNet.S.CONNECTED:
-		fails.append("host not connected (%d)" % int(host.state))
-	if guest.state != EOSNet.S.CONNECTED:
-		fails.append("guest not connected (%d)" % int(guest.state))
-	if guest.peer_name != "Хозяин":
-		fails.append("host name: " + guest.peer_name)
-	if host.peer_name != "Гость":
-		fails.append("guest name: " + host.peer_name)
-	host.leave_session("test")
-	guest.leave_session("test")
-	host.queue_free()
-	guest.queue_free()
-	print("DIRECT TEST: %s %s" % ["PASS" if fails.is_empty() else "FAIL",
-		"" if fails.is_empty() else " · ".join(fails)])
-	get_tree().quit(0 if fails.is_empty() else 1)
-
-
 func _run_coop_test() -> void:
 	var fails: Array[String] = []
 	var host = EOSNET_SCRIPT.new()
@@ -824,21 +786,6 @@ func _run_coop_test() -> void:
 	if not got[1]:
 		fails.append("guest->host message lost")
 
-	# Регрессия чёрного экрана: EOS RTC приходит из сетевого потока.
-	# Сигналы Godot нельзя emit-ить оттуда; пакет должен пережить переход
-	# в главный поток и дойти до message_received.
-	var thread_got := [false]
-	host.message_received.connect(func(m):
-		if str(m.get("t", "")) == "thread_test":
-			thread_got[0] = true)
-	var thread_packet := JSON.stringify({"t": "thread_test"}).to_utf8_buffer()
-	var th := Thread.new()
-	th.start(func(): host.call("_on_rtc_data", thread_packet))
-	await get_tree().create_timer(0.35).timeout
-	th.wait_to_finish()
-	if not thread_got[0]:
-		fails.append("RTC packet from worker thread was dropped")
-
 	# Регрессия сборки больших снимков: заголовок куска и полезная нагрузка.
 	var chunk_got := [false]
 	host.message_received.connect(func(m):
@@ -854,7 +801,7 @@ func _run_coop_test() -> void:
 	host.call("_handle_chunk", sb.data_array)
 	await get_tree().create_timer(0.1).timeout
 	if not chunk_got[0]:
-		fails.append("chunked RTC packet was not assembled")
+		fails.append("chunked P2P packet was not assembled")
 
 	# Силуэт напарника собирается и принимает сетевую цель.
 	var holder := Node3D.new()

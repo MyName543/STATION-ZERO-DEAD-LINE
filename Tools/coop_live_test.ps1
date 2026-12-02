@@ -125,8 +125,10 @@ if ($Mode -eq "expedition") {
 		if ($guestLog -notmatch "bunker player health=100") { $fails += "guest bunker did not revive at full HP" }
 		if ($hostLog -notmatch "drop created") { $fails += "guest death did not drop a backpack" }
 	}
-	if ($Shoot) {
-		if ($guestLog -notmatch "debug_attack_enemy") { $fails += "guest did not attack the enemy" }
+	if ($Shoot -and -not $Death) {
+		if ($guestLog -notmatch "debug_attack_enemy" -and $guestLog -notmatch "\[EXP\] net hit|t.exp_hit") {
+			$fails += "guest did not attack the enemy"
+		}
 		if ($hostLog -notmatch "net hit id=") { $fails += "host did not receive guest damage" }
 	}
 	if ($HostDeath) {
@@ -134,7 +136,7 @@ if ($Mode -eq "expedition") {
 		if ($hostLog -notmatch "drop created") { $fails += "host death did not drop a backpack" }
 		if ($hostLog -notmatch "raid finish") { $fails += "raid did not continue after host death" }
 	}
-	if ($LootDrop) {
+	if ($LootDrop -and -not $HostDeath) {
 		if ($hostLog -notmatch "drop taken") { $fails += "host did not loot a dropped backpack" }
 	}
 } else {

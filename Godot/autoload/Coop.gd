@@ -198,33 +198,6 @@ func join_start(code: String) -> bool:
 	return ok
 
 
-func host_direct() -> bool:
-	role = Role.HOST
-	peer_alive = false
-	dead_waiting = false
-	GameState.sim_enabled = true
-	var ok := EOSNet.host_direct(player_display_name())
-	if not ok:
-		role = Role.OFFLINE
-		GameState.sim_enabled = true
-		peer_state_changed.emit()
-	return ok
-
-
-func join_direct(code: String) -> bool:
-	role = Role.CLIENT
-	snapshot_ready = false
-	peer_alive = false
-	dead_waiting = false
-	GameState.sim_enabled = false
-	var ok := EOSNet.join_direct(code, player_display_name())
-	if not ok:
-		role = Role.OFFLINE
-		GameState.sim_enabled = true
-		peer_state_changed.emit()
-	return ok
-
-
 func start_new_game_together() -> void:
 	# Только хост. Гость просто получает сцену и снимок.
 	GameState.start_new_game()
@@ -481,7 +454,8 @@ func guest_present() -> bool:
 
 ## Полный снимок мира гостю. Вызывает хост сам и по сменам сцены.
 func send_state() -> void:
-	send({"t": "state", "d": GameState.snapshot_dict()})
+	var d := GameState.snapshot_dict()
+	send({"t": "state", "d": d})
 
 
 ## Гость сообщает свой рюкзак хосту (вызов из вылазки).

@@ -5,7 +5,7 @@
 
 Репозиторий: <https://github.com/MyName543/STATION-ZERO-DEAD-LINE>
 
-Текущая версия: **0.1.17** (опубликована в GitHub Releases).
+Текущая версия: **0.1.18** (собрана локально; на GitHub пока 0.1.17).
 
 ## Документация
 
@@ -78,8 +78,8 @@ ID по-прежнему принимается для совместимост�
 - если погиб хозяин, вылазка не обрывается — гость может продолжить,
   подобрать его рюкзак и завершить рейд.
 
-Прямого подключения по IP в игровом меню больше нет. ENet-бэкенд остался
-только как отладочный `--direct-test` для локальной проверки без EOS.
+Прямого подключения по IP нет ни в меню, ни в транспорте: EOS P2P работает
+через тот же продукт Epic, что и лобби.
 
 Для работы EOS нужны ключи продукта из
 [Epic Dev Portal](https://dev.epicgames.com/portal):
@@ -98,21 +98,20 @@ ID по-прежнему принимается для совместимост�
 5. Перезапустите игру. Если ключей нет, окно кооператива покажет путь к
    файлу и кнопку «Открыть папку конфига».
 
-Транспорт: лобби EOS + RTC data channel. Большие сообщения режутся на
-куски по 1000 байт (лимит EOS — 1170). Синхронизируются сцены, время,
-ресурсы, жители, задания и позиции игроков.
+Транспорт: лобби EOS только для короткого кода + EOS P2P
+(`EOSGMultiplayerPeer`). Большие сообщения режутся на куски по 500 байт;
+RTC-комната выключена. Синхронизируются сцены, время, ресурсы, жители,
+задания и позиции игроков.
 
 Если Epic возвращает `AccessDenied` при создании лобби, это настройка
-продукта в Dev Portal (Client Policy → Lobbies), а не код игры. Прямой
-IP-режим в интерфейсе убран; для отладки без EOS остаётся
-`--direct-test`.
+продукта в Dev Portal (Client Policy → Lobbies), а не код игры. Прямого
+IP-подключения нет ни в интерфейсе, ни в игровом транспорте.
 
-Для проверки без ключей есть loopback- и direct-тесты, а с ключами —
-живой двухпроцессный сценарий:
+Для проверки EOS-транспорта есть loopback-тест и живой двухпроцессный
+сценарий с реальными ключами:
 
 ```powershell
 godot --path Godot --headless -- --coop-test
-godot --path Godot --headless -- --direct-test
 powershell -ExecutionPolicy Bypass -File Tools\coop_live_test.ps1 -Raid -Shoot
 powershell -ExecutionPolicy Bypass -File Tools\coop_live_test.ps1 -Death -LootDrop
 powershell -ExecutionPolicy Bypass -File Tools\coop_live_test.ps1 -HostDeath
@@ -135,7 +134,6 @@ godot --path Godot --headless -- --bunker-test
 godot --path Godot --headless -- --settings-test
 godot --path Godot --headless -- --coop-test
 godot --path Godot --headless -- --coop-live-test   # нужны ключи EOS
-godot --path Godot --headless -- --direct-test
 godot --path Godot --headless -- --inventory-test
 godot --path Godot --headless -- --train-test
 godot --path Godot --headless -- --city-test
@@ -177,11 +175,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.17
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.18
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.17.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.18.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -191,10 +189,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.17 `
-  "Build\releases\StationZero-v0.1.17.zip" `
+gh release create v0.1.18 `
+  "Build\releases\StationZero-v0.1.18.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.17" --notes "Что нового..."
+  --title "STATION ZERO v0.1.18" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в
@@ -238,9 +236,9 @@ gh release create v0.1.17 `
 - [x] Фоны меню очищены от водяных знаков и увеличены до 2048×1152.
 - [x] Подписи механика, охранника и медика в бункере разведены по высоте,
       чтобы не накладываться друг на друга.
-- [x] Кооператив EOS: лобби по коду, RTC data channel с чанками по 1000
-      байт, окно «КООПЕРАТИВ» в меню, синхронизация сцен хоста и силуэт
-      напарника в бункере/вылазке. Loopback-тест `--coop-test`.
+- [x] Кооператив EOS: лобби по коду, EOS P2P (`EOSGMultiplayerPeer`) с
+      чанками по 500 байт, окно «КООПЕРАТИВ» в меню, синхронизация сцен
+      хоста и силуэт напарника в бункере/вылазке. Loopback-тест `--coop-test`.
 - [x] Кооп 0.1.14: личный лут и ручная выгрузка, смерть с дропом рюкзака,
       эвакуация всеми живыми, продолжение рейда после смерти хоста,
       равные действия гостя, реакция врагов на гостя.
@@ -251,8 +249,11 @@ gh release create v0.1.17 `
       не откатывает конфиг до завершения экспорта); пустой
       `user://eos_config.json` больше не затирает встроенные ключи.
 - [x] 0.1.17: повторное создание сеанса без повторной инициализации EOS,
-      очередь RTC-пакетов до открытия канала, предупреждение при таймауте RTC
-      и скрытый аварийный режим прямого подключения (Radmin/ZeroTier).
+      очередь пакетов до открытия канала, пересоздание сеанса без перезапуска.
+- [x] 0.1.18: EOS RTC полностью заменён на EOS P2P. Лобби EOS нужно только
+      для короткого кода; игровые сообщения идут через P2P-сокет
+      `stationzero`, RTC-комната выключена. Прямое IP-подключение удалено из
+      игры: кнопок, адресов и подсказок больше нет.
 - [x] Главное меню переработано: живой шейдерный фон (туман, искры, дыхание
       лампы), действия в панели слева внизу, статус EOS, горячая клавиша Enter.
 - [x] Лаунчер: «Играть» — главная кнопка справа, проверка и обновление
@@ -287,4 +288,5 @@ gh release create v0.1.17 `
   можно войти; внутри свои помещения, лут и охрана.
 - **Кооператив** — равные права в мире, личные рюкзаки без автосуммирования,
   смерть с выпадением лута, ожидание в бункере, эвакуация только всеми
-  живыми; сцены города и вагона синхронизируются. IP-режим убран из меню.
+  живыми; сцены города и вагона синхронизируются. Прямое IP-подключение
+  удалено из игры полностью.

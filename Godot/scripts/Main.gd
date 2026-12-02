@@ -59,6 +59,9 @@ func _ready() -> void:
 	if args.has("--eos-test"):
 		_run_eos_test()
 		return
+	if args.has("--eos-rehost-test"):
+		_run_eos_rehost_test()
+		return
 	if args.has("--inventory-test"):
 		_run_inventory_test()
 		return
@@ -168,6 +171,27 @@ func _run_eos_test() -> void:
 	await EOSNet.shutdown()
 	await get_tree().create_timer(0.1).timeout
 	get_tree().quit(0 if ok else 1)
+
+
+## Проверка повторного создания сеанса после выхода: EOS-платформа должна
+## переиспользоваться, а не инициализироваться заново с пустыми полями.
+func _run_eos_rehost_test() -> void:
+	var ready: bool = await EOSNet.ensure_ready()
+	var first := false
+	var second := false
+	if ready:
+		first = await EOSNet.host_session("Rehost-1")
+		print("EOS REHOST: first=%s code=%s state=%d" % [
+			str(first), EOSNet.lobby_code, int(EOSNet.state)])
+		EOSNet.leave_session("rehost test")
+		await get_tree().create_timer(0.6).timeout
+		second = await EOSNet.host_session("Rehost-2")
+		print("EOS REHOST: second=%s code=%s state=%d error=%s" % [
+			str(second), EOSNet.lobby_code, int(EOSNet.state), EOSNet.last_error])
+		EOSNet.leave_session("rehost test done")
+	await EOSNet.shutdown()
+	print("EOS REHOST TEST: ", "PASS" if ready and first and second else "FAIL")
+	get_tree().quit(0 if ready and first and second else 1)
 
 
 func _mask_id(value: String) -> String:

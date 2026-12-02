@@ -17,6 +17,10 @@ var _copy_btn: Button
 var _creds_hint: Label
 var _open_folder_btn: Button
 var _log: RichTextLabel
+var _direct_edit: LineEdit
+var _direct_host_btn: Button
+var _direct_join_btn: Button
+var _direct_dialog: AcceptDialog
 var _busy := false
 var _refresh_cd := 0.0
 
@@ -179,6 +183,10 @@ func _build() -> void:
 	_leave_btn.custom_minimum_size = Vector2(190, 38)
 	_leave_btn.pressed.connect(_leave)
 	foot.add_child(_leave_btn)
+	var direct_btn := UITheme.small_button("EOS НЕ РАБОТАЕТ?")
+	direct_btn.custom_minimum_size = Vector2(170, 30)
+	direct_btn.pressed.connect(_show_direct)
+	foot.add_child(direct_btn)
 	foot.add_child(UITheme.spacer())
 	var tip := UITheme.dim_label("Хозяин начинает смену первым. Гость увидит тот же бункер.", 11)
 	tip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -314,6 +322,12 @@ func _refresh() -> void:
 		or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
 	_leave_btn.disabled = _busy or Coop.role == Coop.Role.OFFLINE
 	_copy_btn.disabled = EOSNet.lobby_code == ""
+	if _direct_host_btn != null:
+		_direct_host_btn.disabled = _busy or EOSNet.is_session_connected() \
+			or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
+		_direct_join_btn.disabled = _busy or _direct_edit.text.strip_edges() == "" \
+			or EOSNet.is_session_connected() \
+			or EOSNet.state == EOSNet.S.HOSTING or EOSNet.state == EOSNet.S.JOINING
 	_code_edit.text = EOSNet.lobby_code
 	if not _code_edit.text.is_empty() and _join_edit.text.is_empty() and Coop.is_client():
 		_join_edit.text = _code_edit.text
@@ -367,6 +381,73 @@ func _show_eos_help() -> void:
 			OS.shell_open("https://dev.epicgames.com/portal/"))
 	add_child(d)
 	d.popup_centered(Vector2i(660, 360))
+
+
+func _show_direct() -> void:
+	if _direct_dialog == null:
+		_direct_dialog = AcceptDialog.new()
+		_direct_dialog.title = "ПРЯМОЕ ПОДКЛЮЧЕНИЕ"
+		_direct_dialog.ok_button_text = "ЗАКРЫТЬ"
+		var v := UITheme.vbox(10)
+		var info := UITheme.dim_label(
+			"Запасной канал без EOS RTC: локальная сеть или Radmin/ZeroTier. "
+			+ "Хозяин нажимает ХОСТ и отправляет адрес вида 192.168.1.10:31257. "
+			+ "Гость вводит этот адрес и нажимает ВОЙТИ.", 12)
+		info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info.custom_minimum_size = Vector2(560, 0)
+		v.add_child(info)
+		var row := UITheme.hbox(6)
+		_direct_edit = LineEdit.new()
+		_direct_edit.placeholder_text = "IP:порт"
+		_direct_edit.custom_minimum_size = Vector2(280, 34)
+		_direct_edit.add_theme_font_size_override("font_size", 13)
+		_style_edit(_direct_edit)
+		row.add_child(_direct_edit)
+		_direct_host_btn = UITheme.button("ХОСТ", true, 34)
+		_direct_host_btn.custom_minimum_size = Vector2(100, 34)
+		_direct_host_btn.pressed.connect(_host_direct)
+		row.add_child(_direct_host_btn)
+		_direct_join_btn = UITheme.button("ВОЙТИ", true, 34)
+		_direct_join_btn.custom_minimum_size = Vector2(110, 34)
+		_direct_join_btn.pressed.connect(_join_direct)
+		row.add_child(_direct_join_btn)
+		v.add_child(row)
+		_direct_dialog.add_child(v)
+		add_child(_direct_dialog)
+	_direct_dialog.popup_centered(Vector2i(640, 220))
+
+
+func _host_direct() -> void:
+	if _busy:
+		return
+	_busy = true
+	_refresh()
+	_append_log("[color=#d99a34]Открываю прямое подключение...[/color]")
+	var ok: bool = Coop.host_direct()
+	_busy = false
+	if ok:
+		_direct_edit.text = EOSNet.lobby_code
+		_append_log("[color=#9ab77a]Прямой сеанс открыт: %s[/color]" % EOSNet.lobby_code)
+	else:
+		_append_log("[color=#c46a55]Прямой сеанс не открылся: %s[/color]" % EOSNet.last_error)
+	_refresh()
+
+
+func _join_direct() -> void:
+	if _busy:
+		return
+	var code := _direct_edit.text.strip_edges()
+	if code == "":
+		_set_status("НУЖЕН IP:ПОРТ", "Хозяин пришлёт адрес вида 192.168.1.10:31257.", UITheme.AMBER)
+		return
+	_busy = true
+	_refresh()
+	_append_log("[color=#d99a34]Прямое подключение к %s...[/color]" % code)
+	var ok: bool = Coop.join_direct(code)
+	_busy = false
+	if not ok:
+		_append_log("[color=#c46a55]Не удалось подключиться: %s[/color]" % EOSNet.last_error)
+	_refresh()
 
 
 func _set_status(title: String, detail: String, color: Color) -> void:

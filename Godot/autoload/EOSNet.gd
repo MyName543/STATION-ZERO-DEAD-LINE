@@ -41,6 +41,11 @@ var state: S = S.OFF
 var loopback := false
 var direct := false
 var _platform_ready := false
+var _rtc_queue: Array[PackedByteArray] = []
+var _rtc_queue_bytes := 0
+var _rtc_queue_logged := false
+var _rtc_wait := 0.0
+var _rtc_warned := false
 var last_eos_log := ""
 var my_id := ""
 var peer_id := ""
@@ -60,6 +65,8 @@ var _handshake_cd := 0.0
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		HLog.log_level = HLog.LogLevel.DEBUG
 	configure()
 	if HPlatform.has_signal("log_msg"):
 		HPlatform.log_msg.connect(_on_platform_log)
@@ -250,6 +257,13 @@ func ensure_ready() -> bool:
 			state = S.READY
 			session_state_changed.emit()
 		return true
+	# Платформа и анонимный вход уже живут после выхода из лобби. Не
+	# инициализируем EOS повторно: SDK вернёт AlreadyConfigured, и повторное
+	# создание сеанса упадёт с ошибкой пустых параметров.
+	if _platform_ready and my_id != "":
+		state = S.READY
+		session_state_changed.emit()
+		return true
 	if state == S.READY or state == S.HOSTING or state == S.JOINING or state == S.CONNECTED:
 		return true
 	if not credentials_ok():
@@ -383,8 +397,12 @@ func host_session(display_name: String) -> bool:
 	state = S.HOSTING
 	code_generated.emit(lobby_code)
 	_log("Сеанс создан. Код: %s" % lobby_code)
-	if not await _await_rtc_room():
-		_log("RTC-комната ещё не готова. Ждём напарника и повторим обмен.")
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		print("[EOS] host lobby: enabled=%s room=%s connected=%s members=%d" % [
+			str(_lobby.rtc_room_enabled), _lobby.rtc_room_name,
+			str(_lobby.rtc_room_connected), _lobby.members.size()])
+	# RTC-комната хоста подключится, когда войдёт гость. Не ждём её здесь:
+	# иначе хост простаивает 6 секунд и может закончить сцену раньше гостя.
 	return true
 
 
@@ -467,12 +485,20 @@ func _await_rtc_room(timeout := 6.0) -> bool:
 		return true
 	if _lobby == null or not _lobby.is_valid():
 		return false
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		print("[EOS] rtc wait: enabled=%s room=%s connected=%s members=%d" % [
+			str(_lobby.rtc_room_enabled), _lobby.rtc_room_name,
+			str(_lobby.rtc_room_connected), _lobby.members.size()])
 	var left := timeout
 	while left > 0.0:
 		if _lobby.rtc_room_connected:
 			return true
 		await get_tree().create_timer(0.1).timeout
 		left -= 0.1
+		if OS.has_environment("SZ_COOP_DEBUG") and int(left * 10.0) % 20 == 0:
+			print("[EOS] rtc still waiting: connected=%s room=%s members=%d" % [
+				str(_lobby.rtc_room_connected), _lobby.rtc_room_name,
+				_lobby.members.size()])
 	return false
 
 
@@ -513,6 +539,11 @@ func leave_session(reason := "") -> void:
 
 func _reset_session() -> void:
 	_chunks.clear()
+	_rtc_queue.clear()
+	_rtc_queue_bytes = 0
+	_rtc_queue_logged = false
+	_rtc_wait = 0.0
+	_rtc_warned = false
 	peer_name = ""
 	peer_id = ""
 	lobby_code = ""
@@ -574,9 +605,39 @@ func _send_raw(bytes: PackedByteArray) -> void:
 
 
 func _rtc_send(bytes: PackedByteArray) -> void:
-	if _lobby != null and _lobby.is_valid():
+	if _lobby == null or not _lobby.is_valid():
+		return
+	if _lobby.rtc_room_connected and _lobby.rtc_send_data_raw(bytes):
+		return
+	# Комната RTC поднимается позже лобби. Не теряем hello/welcome и первый
+	# снимок: держим пакеты в очереди и отправим, когда канал откроется.
+	if _rtc_queue_bytes == 0:
+		_rtc_queue_logged = false
+	if _rtc_queue_bytes + bytes.size() > 8_000_000:
+		_rtc_queue.clear()
+		_rtc_queue_bytes = 0
+		_log("RTC: очередь переполнена, ждём канал.")
+	_rtc_queue.append(bytes)
+	_rtc_queue_bytes += bytes.size()
+	if not _rtc_queue_logged:
+		_rtc_queue_logged = true
+		_log("RTC: комната ещё не готова, сообщения ждут.")
+
+
+func _flush_rtc_queue() -> void:
+	if _rtc_queue.is_empty() or _lobby == null or not _lobby.is_valid():
+		return
+	if not _lobby.rtc_room_connected:
+		return
+	while not _rtc_queue.is_empty():
+		var bytes: PackedByteArray = _rtc_queue[0]
 		if not _lobby.rtc_send_data_raw(bytes):
-			_log("RTC: пакет не ушёл (комната не готова).")
+			return
+		_rtc_queue.pop_front()
+		_rtc_queue_bytes = maxi(0, _rtc_queue_bytes - bytes.size())
+	if _rtc_queue_bytes == 0:
+		_rtc_queue_logged = false
+		_log("RTC: канал готов, очередь отправлена.")
 
 
 # ---------------------------------------------------------------------------
@@ -684,6 +745,8 @@ func _route(msg: Dictionary) -> void:
 func _on_platform_log(msg: EOS.Logging.LogMessage) -> void:
 	# Оставляем последнюю ошибку SDK, чтобы окно кооператива объясняло
 	# причину, а не только «проверьте ключи».
+	if OS.has_environment("SZ_COOP_DEBUG"):
+		print("[EOSLOG] %s: %s" % [str(msg.category), str(msg.message)])
 	if int(msg.level) <= int(EOS.Logging.LogLevel.Error):
 		last_eos_log = "%s: %s" % [str(msg.category), str(msg.message)]
 
@@ -692,6 +755,18 @@ func _process(delta: float) -> void:
 	# Всегда главный поток. Корутины EOS ждут этот сигнал, чтобы не трогать
 	# SceneTree и сигналы из сетевого потока SDK.
 	main_tick.emit()
+	if _lobby != null and _lobby.is_valid():
+		_flush_rtc_queue()
+		var waiting_rtc := not _lobby.rtc_room_connected and not loopback and not direct \
+			and (_lobby.members.size() >= 2 or state == S.JOINING)
+		if waiting_rtc:
+			_rtc_wait += delta
+			if _rtc_wait >= 12.0 and not _rtc_warned:
+				_rtc_warned = true
+				_log("EOS RTC не установил канал за 12 секунд. "
+					+ "Проверьте сеть/VPN или откройте «EOS не работает?» → прямое подключение.")
+		else:
+			_rtc_wait = 0.0
 	# Пока гость не получил welcome, повторяем hello: первый пакет мог уйти
 	# раньше, чем RTC-комната успела открыться.
 	if state == S.JOINING:

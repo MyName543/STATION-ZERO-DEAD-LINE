@@ -5,7 +5,7 @@
 
 Репозиторий: <https://github.com/MyName543/STATION-ZERO-DEAD-LINE>
 
-Текущая версия: **0.1.16** (опубликована в GitHub Releases).
+Текущая версия: **0.1.17** (опубликована в GitHub Releases).
 
 ## Документация
 
@@ -177,11 +177,11 @@ python Tools/visual_critic.py
 `user://eos_config.json` — он перекрывает проектный файл.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.16
+powershell -ExecutionPolicy Bypass -File Tools\package_release.ps1 -Version 0.1.17
 ```
 
 Скрипт экспортирует игру и лаунчер, пакует
-`Build/releases/StationZero-v0.1.16.zip`, считает SHA-256 и пишет
+`Build/releases/StationZero-v0.1.17.zip`, считает SHA-256 и пишет
 `Build/releases/manifest.json`. В архив входят `StationZero.exe`,
 `StationZeroLauncher.exe`, `launcher_config.json`, `version.txt`, EOS SDK,
 GDExtension и `xaudio2_9redist.dll` — без них кооператив в собранной игре
@@ -191,10 +191,10 @@ GDExtension и `xaudio2_9redist.dll` — без них кооператив в �
 Публикация релиза:
 
 ```powershell
-gh release create v0.1.16 `
-  "Build\releases\StationZero-v0.1.16.zip" `
+gh release create v0.1.17 `
+  "Build\releases\StationZero-v0.1.17.zip" `
   "Build\releases\manifest.json" `
-  --title "STATION ZERO v0.1.16" --notes "Что нового..."
+  --title "STATION ZERO v0.1.17" --notes "Что нового..."
 ```
 
 Секрет EOS никогда не коммить в репозиторий: он должен быть только в
@@ -250,6 +250,9 @@ gh release create v0.1.16 `
 - [x] Релиз 0.1.16: исправлена упаковка EOS-ключей в exe (GUI-Godot больше
       не откатывает конфиг до завершения экспорта); пустой
       `user://eos_config.json` больше не затирает встроенные ключи.
+- [x] 0.1.17: повторное создание сеанса без повторной инициализации EOS,
+      очередь RTC-пакетов до открытия канала, предупреждение при таймауте RTC
+      и скрытый аварийный режим прямого подключения (Radmin/ZeroTier).
 - [x] Главное меню переработано: живой шейдерный фон (туман, искры, дыхание
       лампы), действия в панели слева внизу, статус EOS, горячая клавиша Enter.
 - [x] Лаунчер: «Играть» — главная кнопка справа, проверка и обновление
